@@ -2,12 +2,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import Link from 'next/link';
-import { BarChart3, Pencil, RefreshCw, Search, Wifi, WifiOff } from 'lucide-react';
+import { BarChart3, Pencil, Plus, RefreshCw, Search, Wifi, WifiOff } from 'lucide-react';
 import {
-  CATEGORIES, DEFAULT_SETTINGS, type Bill, type CategoryId, type Held, type Line, type PayMode, type Product, type Settings,
+  CATEGORIES, DEFAULT_SETTINGS, MR_LABELS, type Bill, type CategoryId, type Held, type PayMode, type Product, type Settings,
   billTax, db, lineTotal, qtyText, roundTotal, seedProducts, sumLines, today, uid, money,
 } from '@/lib/pos';
 import { parseVoice, say, speak } from '@/lib/voice';
+import { lineFromProduct, usePosStore } from '@/lib/store';
 import VoiceBar from './VoiceBar';
 import { syncNow, type SyncResult } from '@/lib/sync';
 import ItemGrid from './ItemGrid';
@@ -16,22 +17,26 @@ import BillPrint from './BillPrint';
 
 export default function PosApp() {
   const [day, setDay] = useState(today);
-  const [lines, setLines] = useState<Line[]>(() => {
-    try { return JSON.parse(localStorage.getItem('vpos.cart') || '[]') as Line[]; } catch { return []; }
-  });
-  const [selected, setSelected] = useState<string | null>(null);
-  const [q, setQ] = useState('');
-  const [cat, setCat] = useState<'all' | CategoryId>('all');
-  const [editMode, setEditMode] = useState(false);
-  const [drawer, setDrawer] = useState(false);
-  const [toast, setToast] = useState('');
+  const lines = usePosStore((s) => s.lines);
+  const selected = usePosStore((s) => s.selected);
+  const q = usePosStore((s) => s.query);
+  const cat = usePosStore((s) => s.category);
+  const editMode = usePosStore((s) => s.editMode);
+  const toast = usePosStore((s) => s.toast);
+  const recents = usePosStore((s) => s.recents);
+  const setLines = usePosStore((s) => s.setLines);
+  const addProduct = usePosStore((s) => s.addProduct);
+  const clearCart = usePosStore((s) => s.clearCart);
+  const setSelected = usePosStore((s) => s.selectLine);
+  const setQ = usePosStore((s) => s.setQuery);
+  const setCat = usePosStore((s) => s.setCategory);
+  const setEditMode = usePosStore((s) => s.setEditMode);
+  const setDrawer = usePosStore((s) => s.setDrawerOpen);
+  const setToast = usePosStore((s) => s.setToast);
   const [online, setOnline] = useState(true);
   const [sync, setSync] = useState<SyncResult | 'syncing'>('ok');
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [lastBill, setLastBill] = useState<Bill | null>(null);
-  const [recents, setRecents] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem('vpos.recent') || '[]') as string[]; } catch { return []; }
-  });
   const busy = useRef(false);
   const checkoutBusyRef = useRef(false);
 
@@ -57,8 +62,6 @@ export default function PosApp() {
   }, []);
 
   useEffect(() => { seedProducts(); }, []);
-  useEffect(() => { localStorage.setItem('vpos.cart', JSON.stringify(lines)); }, [lines]);
-  useEffect(() => { localStorage.setItem('vpos.recent', JSON.stringify(recents)); }, [recents]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === '/' && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) {
@@ -94,21 +97,21 @@ export default function PosApp() {
       .sort((a, b) => a.sort - b.sort);
   }, [activeProducts, cat, q]);
   const recentProducts = useMemo(() => recents.map((id) => activeProducts.find((p) => p.id === id)).filter((p): p is Product => !!p), [recents, activeProducts]);
+  // Design Quick Add row: frequent items at preset quantities, resolved against the live catalog (current rates).
+  const quickAddItems = useMemo(() => [
+    { name: 'Broccoli', qty: 1000, label: '1 pc' },
+    { name: 'Red Capsicum', qty: 100, label: '100g' },
+    { name: 'Zucchini', qty: 100, label: '100g' },
+    { name: 'Yellow Capsicum', qty: 500, label: '500g' },
+    { name: 'Moringa Leaves', qty: 1000, label: '1 bn' },
+  ].map((q) => ({ ...q, product: activeProducts.find((p) => p.name === q.name) })).filter((q): q is typeof q & { product: Product } => !!q.product), [activeProducts]);
+  const extraRecents = recentProducts.filter((p) => !quickAddItems.some((q) => q.product.id === p.id)).slice(0, 5);
+  const displayName = (p: Product) => (settings.voiceLang === 'mr-IN' ? MR_LABELS[p.name] ?? p.name : p.name);
   const cartText = useMemo(() => Object.fromEntries(lines.map((l) => [l.pid, qtyText(l)])), [lines]);
 
-  if (!products) return <div className="grid h-dvh place-items-center text-2xl font-black">🥬 Opening counter…</div>;
+  if (!products) return <div className="grid h-dvh place-items-center bg-surface font-display text-2xl font-bold">🥬 Opening counter…</div>;
 
-  const addProduct = (p: Product) => {
-    setLines((prev) => prev.some((l) => l.pid === p.id)
-      ? prev.map((l) => (l.pid === p.id ? { ...l, qty: l.qty + 1000 } : l))
-      : [...prev, { pid: p.id, name: p.name, emoji: p.emoji, unit: p.unit, rate: p.rate, qty: 1000, variantLabel: p.variantLabel, hsn: p.hsn, gstRate: p.gstRate ?? 0, category: p.category }]);
-    setSelected(p.id);
-    setRecents((prev) => [p.id, ...prev.filter((id) => id !== p.id)].slice(0, 8));
-    if (p.unit === 'kg' && typeof window !== 'undefined' && window.innerWidth < 768) setDrawer(true);
-  };
-  const setQty = (pid: string, qty: number) => setLines((prev) => prev.map((l) => (l.pid === pid ? { ...l, qty } : l)));
-  const remove = (pid: string) => { setLines((prev) => prev.filter((l) => l.pid !== pid)); if (selected === pid) setSelected(null); };
-  const clear = () => { setLines([]); setSelected(null); };
+  const clear = clearCart;
   const updateRate = (id: string, rupees: number) => db.products.update(id, { rate: Math.round(rupees * 100), updatedAt: Date.now(), dirty: 1 });
   const saveSettings = (patch: Partial<Settings>) => db.settings.put({ key: 'app', value: { ...settings, ...patch } });
 
@@ -180,7 +183,7 @@ export default function PosApp() {
         if (!p) continue;
         next = next.some((l) => l.pid === p.id)
           ? next.map((l) => (l.pid === p.id ? { ...l, qty: l.qty + it.qty } : l))
-          : [...next, { pid: p.id, name: p.name, emoji: p.emoji, unit: p.unit, rate: p.rate, qty: it.qty, variantLabel: p.variantLabel, hsn: p.hsn, gstRate: p.gstRate ?? 0, category: p.category }];
+          : [...next, lineFromProduct(p, it.qty)];
         notes.push(`+ ${p.name} ${qtyText({ unit: p.unit, qty: it.qty })}`);
         spoken.push(say.item(lang, p.name, p.unit, it.qty, lineTotal({ rate: p.rate, qty: it.qty })));
         setSelected(p.id);
@@ -198,58 +201,65 @@ export default function PosApp() {
     return { ok: true, note: `${notes.length ? notes.join(' · ') + ' · ' : ''}Total ${money(total)}` };
   };
 
-  const badge = !online ? { t: 'Offline · Saved on device', c: 'bg-amber-300 text-black', i: <WifiOff size={16} /> }
-    : sync === 'syncing' ? { t: 'Online · Syncing…', c: 'bg-sky-200 text-sky-900', i: <RefreshCw size={16} className="animate-spin" /> }
-    : sync === 'nodb' ? { t: 'Online · Ready (local only)', c: 'bg-green-200 text-green-900', i: <Wifi size={16} /> }
-    : sync === 'error' ? { t: `Online · Sync retry${pending ? ` (${pending})` : ''}`, c: 'bg-orange-200 text-orange-900', i: <Wifi size={16} /> }
-    : { t: pending ? `Online · ${pending} pending` : 'Online · Ready', c: 'bg-green-200 text-green-900', i: <Wifi size={16} /> };
+  const badge = !online ? { t: 'Offline · Saved on device', c: 'bg-hold-container text-on-hold-container', i: <WifiOff size={13} /> }
+    : sync === 'syncing' ? { t: 'Online · Syncing…', c: 'bg-upi-container text-on-upi-container', i: <RefreshCw size={13} className="animate-spin" /> }
+    : sync === 'nodb' ? { t: 'Online · Ready (local only)', c: 'bg-secondary-container text-on-secondary-container', i: <Wifi size={13} /> }
+    : sync === 'error' ? { t: `Online · Sync retry${pending ? ` (${pending})` : ''}`, c: 'bg-hold-container text-on-hold-container', i: <Wifi size={13} /> }
+    : { t: pending ? `Online · ${pending} pending` : 'Online · Ready', c: 'bg-secondary-container text-on-secondary-container', i: <Wifi size={13} /> };
 
   return (
     <>
-    <div className="flex h-full min-h-0 flex-col bg-slate-50 print:hidden">
-      <header className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 py-2 shadow-sm short:py-1">
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-xl font-extrabold leading-tight tracking-tight">🥬 {settings.shopName}</div>
-          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold ${badge.c}`}>{badge.i}{badge.t}</span>
-        </div>
-        <button onClick={() => setEditMode(!editMode)} className={`flex min-h-[52px] items-center gap-1.5 short:min-h-[44px] rounded-xl px-3 font-bold ${editMode ? 'bg-amber-400 text-black ring-2 ring-amber-600' : 'bg-slate-100 ring-1 ring-slate-300'}`}>
-          <Pencil size={18} /><span className="hidden sm:inline">{editMode ? 'Done Editing' : "Edit Today's Rates"}</span><span className="sm:hidden">{editMode ? 'Done' : 'Rates'}</span>
+    <div className="flex h-full min-h-0 flex-col bg-surface print:hidden">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 pt-2">
+        <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${badge.c}`}>{badge.i}{badge.t}</span>
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-on-surface-variant">{settings.shopName}</span>
+        <button onClick={() => setEditMode(!editMode)} aria-pressed={editMode} className={`flex min-h-[40px] items-center gap-1.5 rounded px-3 text-sm font-semibold transition ${editMode ? 'bg-hold-container text-on-hold-container ring-1 ring-on-hold-container/40' : 'border border-outline-variant bg-surface-container-lowest text-on-surface hover:bg-surface-container'}`}>
+          <Pencil size={16} aria-hidden="true" /><span>{editMode ? 'Done Editing' : 'Edit Rates'}</span>
         </button>
-        <Link href="/dashboard" aria-label="Summary" className="flex min-h-[52px] items-center gap-1.5 short:min-h-[44px] rounded-xl bg-ink px-3 font-bold text-white shadow-sm"><BarChart3 size={18} /><span className="hidden sm:inline" aria-hidden="true">Summary</span></Link>
-      </header>
-      {editMode && <div className="shrink-0 bg-amber-300 px-3 py-1 text-center text-sm font-black">EDIT RATES MODE — type the new ₹ rate on any tile, then tap Done Editing</div>}
-      {toast && <div role="status" aria-live="polite" className="fixed left-1/2 top-16 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-2xl bg-green-700 px-5 py-3 text-center text-lg font-black text-white shadow-xl"><span>{toast}</span>{lastBill && <button onClick={() => printBill(lastBill)} className="min-h-[44px] shrink-0 rounded-xl bg-white px-3 text-sm font-black text-green-800">Print bill</button>}</div>}
-      <div className="flex min-h-0 flex-1">
-        <main className="flex min-w-0 flex-1 flex-col">
-          <div className="shrink-0 space-y-1.5 p-2 pb-0">
+        <Link href="/dashboard" aria-label="Summary" className="flex min-h-[40px] items-center gap-1.5 rounded bg-inverse-surface px-3 text-sm font-headline font-semibold text-inverse-on-surface"><BarChart3 size={16} aria-hidden="true" /><span aria-hidden="true">Summary</span></Link>
+      </div>
+      {editMode && <div className="mt-2 shrink-0 bg-hold-container px-3 py-1 text-center text-sm font-bold text-on-hold-container">EDIT RATES MODE — type the new ₹ rate on any tile, then tap Done Editing</div>}
+      {toast && <div role="status" aria-live="polite" className="fixed left-1/2 top-16 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-lg bg-secondary-container px-4 py-2 text-center text-base font-bold text-on-secondary-container shadow-lg ring-1 ring-outline-variant"><span>{toast}</span>{lastBill && <button onClick={() => printBill(lastBill)} className="min-h-[40px] shrink-0 rounded bg-primary px-3 text-sm font-bold text-on-primary">Print bill</button>}</div>}
+      <div className="flex min-h-0 flex-1 gap-3 p-3">
+        <main className="flex min-w-0 flex-1 flex-col gap-2">
+          <div className="shrink-0 space-y-2">
             <VoiceBar lang={settings.voiceLang} speakOn={settings.speak} onLang={(l) => saveSettings({ voiceLang: l })} onSpeakToggle={() => saveSettings({ speak: !settings.speak })} onHeard={handleHeard}>
-            <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg bg-white px-3 ring-1 ring-slate-300 focus-within:ring-2 focus-within:ring-brand-600">
-              <Search size={18} />
-              <input id="pos-search" aria-label="Search vegetable" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search vegetable…  ( / )" className="min-h-[44px] w-full bg-transparent text-base font-semibold outline-none short:min-h-[40px]" />
+            <label className="flex min-w-0 flex-1 items-center gap-2 rounded border border-outline-variant bg-surface-container-lowest px-3 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary">
+              <Search size={18} className="shrink-0 text-on-surface-variant" aria-hidden="true" />
+              <input id="pos-search" aria-label="Search vegetable" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search vegetable…  ( / )" className="min-h-[44px] w-full bg-transparent text-[15px] font-medium outline-none placeholder:text-on-surface-variant" />
+              <span className="hidden shrink-0 rounded bg-surface-container px-1.5 py-0.5 font-mono text-[11px] text-on-surface-variant sm:inline" aria-hidden="true">/</span>
             </label>
             </VoiceBar>
-            <div className="flex gap-1.5 overflow-x-auto pb-1">
-              <button onClick={() => setCat('all')} aria-pressed={cat === 'all'} className={`min-h-[40px] shrink-0 rounded-full px-3 text-sm font-bold short:min-h-[36px] ${cat === 'all' ? 'bg-ink text-white' : 'bg-white ring-1 ring-slate-300'}`}>All</button>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Produce categories">
+              <button onClick={() => setCat('all')} aria-pressed={cat === 'all'} className={`min-h-[32px] shrink-0 rounded-full px-3 text-[13px] font-semibold transition ${cat === 'all' ? 'bg-inverse-surface text-inverse-on-surface' : 'border border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:bg-surface-container'}`}>All</button>
               {(Object.keys(CATEGORIES) as CategoryId[]).map((c) => (
-                <button key={c} onClick={() => setCat(c)} aria-pressed={cat === c} className={`flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-3 text-sm font-bold short:min-h-[36px] ${CATEGORIES[c].badge} ${cat === c ? 'ring-2 ring-ink' : 'opacity-75'}`}><span className="h-2 w-2 rounded-full" style={{ background: CATEGORIES[c].dot }} aria-hidden="true" />{cat === c ? '✓ ' : ''}{CATEGORIES[c].label}</button>
+                <button key={c} onClick={() => setCat(c)} aria-pressed={cat === c} className={`flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition ${CATEGORIES[c].badge} ${cat === c ? 'ring-2 ring-inverse-surface' : ''}`}><span className="h-2 w-2 rounded-full" style={{ background: CATEGORIES[c].dot }} aria-hidden="true" />{cat === c ? '✓ ' : ''}{CATEGORIES[c].label}</button>
               ))}
             </div>
           </div>
-          {cat === 'all' && !q.trim() && recentProducts.length > 0 && (
-            <div className="flex shrink-0 gap-2 overflow-x-auto px-3 pt-2" aria-label="Recent items">
-              {recentProducts.map((p) => (
-                <button key={p.id} onClick={() => addProduct(p)} className="flex min-h-[48px] shrink-0 items-center gap-1.5 rounded-full bg-slate-100 px-3 text-base font-extrabold ring-2 ring-slate-300 active:bg-slate-200">
-                  <span aria-hidden="true">{p.emoji}</span>{p.name}{p.variantLabel ? ` ${p.variantLabel.replace(' pack', '')}` : ''}{cartText[p.id] && <span className="rounded-full bg-slate-900 px-1.5 text-xs font-black text-white">{cartText[p.id]}</span>}
+          {cat === 'all' && !q.trim() && (quickAddItems.length > 0 || extraRecents.length > 0) && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-md border border-outline-variant bg-surface-container-low px-2 py-1.5" aria-label="Quick add">
+              <span className="pr-1 text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">Quick Add:</span>
+              {quickAddItems.map((item) => (
+                <button key={item.product.id} onClick={() => addProduct(item.product, item.qty, { openDrawerForKg: false })} className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container-lowest px-2.5 text-[13px] font-semibold text-on-surface transition hover:border-primary">
+                  <Plus size={14} className="text-primary" aria-hidden="true" /><span aria-hidden="true">{item.product.emoji}</span>{displayName(item.product)}
+                  <span className="rounded bg-inverse-surface px-1.5 py-0.5 font-mono text-[11px] text-inverse-on-surface">{cartText[item.product.id] ?? item.label}</span>
+                </button>
+              ))}
+              {extraRecents.map((p) => (
+                <button key={p.id} onClick={() => addProduct(p)} className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container-lowest px-2.5 text-[13px] font-semibold text-on-surface transition hover:border-primary">
+                  <Plus size={14} className="text-primary" aria-hidden="true" /><span aria-hidden="true">{p.emoji}</span>{displayName(p)}{p.variantLabel ? ` ${p.variantLabel.replace(' pack', '')}` : ''}
+                  {cartText[p.id] && <span className="rounded bg-inverse-surface px-1.5 py-0.5 font-mono text-[11px] text-inverse-on-surface">{cartText[p.id]}</span>}
                 </button>
               ))}
             </div>
           )}
-          <div className="min-h-0 flex-1 overflow-y-auto pb-24 md:pb-0">
-            <ItemGrid products={list} editMode={editMode} cartText={cartText} onAdd={addProduct} onRate={updateRate} />
+          <div className="order-scroll min-h-0 flex-1 overflow-y-auto pb-24 md:pb-1">
+            <ItemGrid products={list} editMode={editMode} cartText={cartText} lang={settings.voiceLang} onAdd={addProduct} onRate={updateRate} />
           </div>
         </main>
-        <CartPanel lines={lines} selected={selected} onSelect={setSelected} onQty={setQty} onRemove={remove} onClear={clear}
-          held={held} onHold={hold} onResume={resume} nextToken={nextToken} settings={settings} onCheckout={checkout} checkoutBusy={checkoutBusy} open={drawer} setOpen={setDrawer}
+        <CartPanel
+          held={held} onHold={hold} onResume={resume} nextToken={nextToken} settings={settings} onCheckout={checkout} checkoutBusy={checkoutBusy}
           onSpeakTotal={() => speak(say.total(settings.voiceLang, roundTotal(sumLines(lines), settings.rounding)), settings.voiceLang)} />
       </div>
     </div>

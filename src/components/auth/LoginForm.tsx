@@ -14,7 +14,13 @@ export default function LoginForm({ callbackUrl, demoEnabled }: { callbackUrl: s
     setBusy(true); setError('');
     const res = await signIn('credentials', { email: email.trim(), password, redirect: false });
     if (res?.error) { setError('Invalid email or password'); setBusy(false); return; }
-    window.location.href = callbackUrl.startsWith('/') ? callbackUrl : '/';
+    // callbackUrl may be absolute (middleware sends a full URL) — keep only same-origin path.
+    let target = '/';
+    try {
+      const u = new URL(callbackUrl, window.location.origin);
+      if (u.origin === window.location.origin) target = `${u.pathname}${u.search}${u.hash}`;
+    } catch { /* keep '/' */ }
+    window.location.href = target;
   };
 
   return (

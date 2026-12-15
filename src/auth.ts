@@ -54,12 +54,22 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     authorized({ auth: session, request }) {
       const path = request.nextUrl.pathname;
       if (path.startsWith('/api/auth') || path === '/login') return true;
-      if (!session?.user) return false;
+      // Next.js builds request.nextUrl from the server's bind hostname (-H), not the
+      // Host header — on a LAN IP/hostname that sends browsers to the wrong origin
+      // (and drops the session cookie). Always derive the origin from Host headers.
+      const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
+      const proto = request.headers.get('x-forwarded-proto') ?? request.nextUrl.protocol.replace(':', '');
+      const origin = host ? `${proto}://${host}` : request.nextUrl.origin;
+      if (!session?.user) {
+        const signIn = new URL('/login', origin);
+        signIn.searchParams.set('callbackUrl', `${origin}${path}${request.nextUrl.search}`);
+        return NextResponse.redirect(signIn);
+      }
       const role = (session.user as { role?: Role }).role ?? 'staff';
       if (role === 'owner') return true;
       const allowed = STAFF_ALLOWED.some((p) => (p === '/' ? path === '/' : path.startsWith(p)));
       if (allowed) return true;
-      return NextResponse.redirect(new URL('/', request.nextUrl));
+      return NextResponse.redirect(new URL('/', origin));
     },
   },
 });

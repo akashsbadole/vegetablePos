@@ -31,11 +31,21 @@ export interface Settings { shopName: string; upiId: string; rounding: Rounding;
 export const DEFAULT_SETTINGS: Settings = { shopName: 'Sabzi Mandi', upiId: '', rounding: 'none', voiceLang: 'hi-IN', speak: true, gstin: '', shopState: '', autoPrint: false };
 
 export const CATEGORIES: Record<CategoryId, { label: string; badge: string; tile: string; dot: string }> = {
-  leafy: { label: 'Leafy Greens', badge: 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200', tile: '', dot: '#059669' },
-  staples: { label: 'Daily Staples', badge: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', tile: '', dot: '#d97706' },
-  roots: { label: 'Roots & Tubers', badge: 'bg-orange-50 text-orange-800 ring-1 ring-orange-200', tile: '', dot: '#ea580c' },
-  seasonal: { label: 'Seasonal', badge: 'bg-rose-50 text-rose-800 ring-1 ring-rose-200', tile: '', dot: '#e11d48' },
-  herbs: { label: 'Herbs & Spices', badge: 'bg-teal-50 text-teal-800 ring-1 ring-teal-200', tile: '', dot: '#0d9488' },
+  leafy: { label: 'Leafy Greens', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#059669' },
+  staples: { label: 'Daily Staples', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#d97706' },
+  roots: { label: 'Roots & Tubers', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#ea580c' },
+  seasonal: { label: 'Seasonal', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#e11d48' },
+  herbs: { label: 'Herbs & Spices', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#0d9488' },
+};
+
+/** Marathi counter labels (design), used only when voice language is Marathi. English name stays the accessible name. */
+export const MR_LABELS: Record<string, string> = {
+  Onion: 'कांदा', Potato: 'बटाटा', Tomato: 'टोमॅटो', Coriander: 'कोथिंबीर', 'Green Chilli': 'हिरवी मिरची',
+  Ginger: 'आले', Garlic: 'लसूण', Spinach: 'पालक', 'Bhindi (Okra)': 'भेंडी', Cauliflower: 'फ्लॉवर',
+  Cabbage: 'कोबी', Brinjal: 'वांगी', Carrot: 'गाजर', Lemon: 'लिंबू', Capsicum: 'शिमला मिरची',
+  Beetroot: 'बीट', Radish: 'मुळा', 'Lauki (Bottle Gourd)': 'दुधी भोपळा', 'Green Peas': 'मटार',
+  Cucumber: 'काकडी', 'Methi (Fenugreek)': 'मेथी', 'Shepu (Dill)': 'शेपू', 'Lal Math (Amaranth)': 'लाल माठ',
+  Bathua: 'बथुआ', 'Sarson (Mustard Greens)': 'मोहरी पाला',
 };
 
 type PosDB = Dexie & {

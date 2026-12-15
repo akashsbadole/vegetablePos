@@ -106,7 +106,10 @@ export default function ProductsApp() {
     if (!f) return;
     try {
       const text = await f.text();
-      setPlan(planProductImport(parseCsv(text), products));
+      // Plan against a fresh DB read, not the live-query closure: right after
+      // navigation `products` may still be [] and every SKU would look "new".
+      const existing = await db.products.toArray();
+      setPlan(planProductImport(parseCsv(text), existing));
     } catch (e) {
       setPlan({ plans: [], fileErrors: [e instanceof Error ? e.message : 'Could not read that file'], warnings: [] });
     }
@@ -117,7 +120,7 @@ export default function ProductsApp() {
     if (!plan) return;
     const now = Date.now();
     let created = 0, updated = 0;
-    const running = [...products];
+    const running = await db.products.toArray();
     let maxSort = running.reduce((m, p) => Math.max(m, p.sort), -1);
     await db.transaction('rw', db.products, async () => {
       for (const row of plan.plans) {

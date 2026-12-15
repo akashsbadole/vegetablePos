@@ -8,14 +8,16 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 10_000 },
   use: {
-    baseURL: `http://127.0.0.1:${PORT}`,
+    // localhost (not 127.0.0.1): Next/Auth canonicalizes 127.0.0.1 -> localhost in
+    // redirects, which would drop the session cookie across origins mid-test.
+    baseURL: `http://localhost:${PORT}`,
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
   },
   webServer: {
     command: `npm run build && npm run start -- -p ${PORT} -H 127.0.0.1`,
-    url: `http://127.0.0.1:${PORT}`,
+    url: `http://localhost:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 600_000,
     env: {

@@ -69,13 +69,13 @@ export default function VoiceBar({ lang, speakOn, onLang, onSpeakToggle, onHeard
       <div className="flex items-center gap-2">
         {children}
         <button onClick={toggle} disabled={!supported} aria-label="Voice order" title={supported ? 'Tap and speak: “2 kilo onion, 500 gram tomato”' : 'Voice input needs Chrome'}
-          className={`grid min-h-[56px] min-w-[56px] short:min-h-[44px] short:min-w-[44px] place-items-center rounded-xl font-black text-white disabled:opacity-30 ${listening ? 'animate-pulse bg-red-600 ring-4 ring-red-300' : 'bg-indigo-600'}`}><Mic /></button>
-        <button onClick={next} aria-label="Voice language" title={`Voice language: ${cur.name}`} className="min-h-[56px] min-w-[56px] short:min-h-[44px] short:min-w-[44px] rounded-xl bg-slate-200 text-lg font-black">{cur.l}</button>
-        <button onClick={onSpeakToggle} aria-label="Toggle spoken replies" className={`grid min-h-[56px] min-w-[56px] short:min-h-[44px] short:min-w-[44px] place-items-center rounded-xl ${speakOn ? 'bg-green-600 text-white' : 'bg-slate-200'}`}>{speakOn ? <Volume2 /> : <VolumeX />}</button>
+          className={`grid min-h-[48px] min-w-[48px] shrink-0 place-items-center rounded font-headline text-on-upi transition disabled:opacity-30 ${listening ? 'animate-pulse bg-udhar ring-4 ring-udhar-container' : 'bg-upi hover:opacity-90'}`}><Mic size={20} aria-hidden="true" /></button>
+        <button onClick={next} aria-label="Voice language" aria-pressed={lang === 'mr-IN'} title={`Voice language: ${cur.name}`} className={`min-h-[48px] min-w-[48px] shrink-0 rounded border px-2 text-sm font-headline font-semibold transition ${lang === 'mr-IN' ? 'border-primary bg-secondary-container text-on-secondary-container' : 'border-outline-variant bg-surface-container-lowest text-on-surface hover:bg-surface-container'}`}>{cur.l}</button>
+        <button onClick={onSpeakToggle} aria-label="Toggle spoken replies" aria-pressed={speakOn} className={`grid min-h-[48px] min-w-[48px] shrink-0 place-items-center rounded border transition ${speakOn ? 'border-primary bg-primary text-on-primary' : 'border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:bg-surface-container'}`}>{speakOn ? <Volume2 size={20} aria-hidden="true" /> : <VolumeX size={20} aria-hidden="true" />}</button>
       </div>
-      {listening && <div className="rounded-xl bg-red-50 px-3 py-2 text-base font-bold text-red-700">🎤 Listening… {interim}</div>}
+      {listening && <div className="rounded bg-udhar-container px-3 py-2 text-sm font-semibold text-on-udhar-container">🎤 Listening… {interim}</div>}
       {!listening && fb && (
-        <div className={`rounded-xl px-3 py-2 text-base font-bold ${fb.ok ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-800'}`}>
+        <div className={`rounded px-3 py-2 text-sm font-semibold ${fb.ok ? 'bg-secondary-container text-on-secondary-container' : 'bg-hold-container text-on-hold-container'}`}>
           {fb.heard && <span className="block text-sm opacity-70">Heard: “{fb.heard}”</span>}{fb.note}
         </div>
       )}

@@ -34,36 +34,36 @@ export default function WeightPad({ line, onQty, onClose }: { line: Line; onQty:
     // Empty buffer intentionally keeps the last valid qty on the line; the readout below shows the real qty/total, never the typed buffer as money.
   };
   const suffix = mode === 'amount' ? '' : isKg ? gUnit : line.unit;
-  const seg = (on: boolean) => `min-h-[48px] flex-1 rounded-xl text-base font-extrabold ${on ? 'bg-slate-900 text-white' : 'bg-slate-200 text-slate-800'}`;
+  const seg = (on: boolean) => `min-h-[48px] flex-1 rounded px-3 text-sm font-headline font-semibold transition ${on ? 'bg-inverse-surface text-inverse-on-surface' : 'border border-outline-variant bg-surface-container-lowest text-on-surface hover:bg-surface-container'}`;
 
   return (
-    <div ref={root} className="rounded-2xl border-4 border-slate-900 bg-slate-50 p-2">
+    <div ref={root} className="rounded-md border border-outline-variant bg-surface-container-low p-2">
       <div className="mb-2 flex items-center gap-2">
-        <span className="text-2xl">{line.emoji}</span>
-        <span className="flex-1 truncate text-lg font-black">{line.name}</span>
-        <button onClick={onClose} aria-label="Close pad" className="grid min-h-[48px] min-w-[48px] place-items-center rounded-xl bg-slate-200"><X /></button>
+        <span className="grid h-7 w-7 shrink-0 place-items-center rounded bg-surface-container text-base" aria-hidden="true">{line.emoji}</span>
+        <span className="min-w-0 flex-1 truncate font-headline text-[15px] font-semibold">{line.name}{line.variantLabel && <span className="text-xs font-medium text-on-surface-variant"> · {line.variantLabel}</span>}</span>
+        <button onClick={onClose} aria-label="Close pad" className="grid min-h-[44px] min-w-[44px] place-items-center rounded border border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:bg-surface-container"><X aria-hidden="true" /></button>
       </div>
       <div className="mb-2 flex gap-2">
-        <button className={seg(mode === 'weight')} onClick={() => setMode('weight')}>⚖ Weight</button>
-        <button className={seg(mode === 'amount')} onClick={() => setMode('amount')}>₹ Amount</button>
+        <button className={seg(mode === 'weight')} onClick={() => setMode('weight')} aria-pressed={mode === 'weight'}>⚖ Weight</button>
+        <button className={seg(mode === 'amount')} onClick={() => setMode('amount')} aria-pressed={mode === 'amount'}>₹ Amount</button>
         {isKg && mode === 'weight' && (
-          <button className="min-h-[48px] rounded-xl bg-amber-300 px-4 text-base font-extrabold" onClick={() => setGUnit(gUnit === 'g' ? 'kg' : 'g')}>{gUnit} ⇄</button>
+          <button className="min-h-[48px] rounded bg-hold-container px-4 text-sm font-bold text-on-hold-container" onClick={() => setGUnit(gUnit === 'g' ? 'kg' : 'g')}>{gUnit} ⇄</button>
         )}
       </div>
       <div className="mb-2 flex gap-1.5 overflow-x-auto pb-1">
         {(isKg ? KG_CHIPS : UNIT_CHIPS).map((c) => (
           <button key={c.l} onClick={() => { onQty(c.q); setBuf(''); }}
-            className={`min-h-[52px] min-w-[64px] shrink-0 short:min-h-[44px] rounded-xl border-2 px-3 text-lg font-black ${line.qty === c.q ? 'border-green-700 bg-green-600 text-white' : 'border-slate-900 bg-white'}`}>{c.l}</button>
+            className={`min-h-[44px] min-w-[60px] shrink-0 rounded border px-3 font-headline text-base font-bold transition ${line.qty === c.q ? 'border-primary bg-primary text-on-primary' : 'border-outline-variant bg-surface-container-lowest text-on-surface hover:border-primary'}`}>{c.l}</button>
         ))}
       </div>
-      <div className="mb-2 rounded-xl bg-white px-3 py-1 ring-2 ring-slate-900">
-        <div className="text-3xl font-black tabular-nums">{mode === 'amount' ? '₹' : ''}{buf || '0'} <span className="text-lg text-slate-500">{suffix}</span></div>
-        <div className="text-sm font-bold text-slate-600">= {qtyText(line)} · {money(lineTotal(line))}</div>
+      <div className="mb-2 rounded border border-outline-variant bg-surface-container-lowest px-3 py-1.5">
+        <div className="font-headline text-2xl font-bold tabular-nums">{mode === 'amount' ? '₹' : ''}{buf || '0'} <span className="text-base font-medium text-on-surface-variant">{suffix}</span></div>
+        <div className="text-sm font-medium text-on-surface-variant">= {qtyText(line)} · {money(lineTotal(line))}</div>
       </div>
       <div className="grid grid-cols-4 gap-1.5">
         {KEYS.map((k) => (
-          <button key={k} onClick={() => press(k)} className="grid min-h-[60px] place-items-center rounded-xl bg-white text-2xl short:min-h-[48px] font-black ring-2 ring-slate-900 active:bg-slate-200">
-            {k === '⌫' ? <Delete /> : k}
+          <button key={k} onClick={() => press(k)} aria-label={k === '⌫' ? 'Backspace' : undefined} className="grid min-h-[52px] short:min-h-[44px] place-items-center rounded border border-outline-variant bg-surface-container-lowest font-headline text-xl font-semibold text-on-surface transition hover:bg-surface-container active:bg-surface-container-high">
+            {k === '⌫' ? <Delete aria-hidden="true" /> : k}
           </button>
         ))}
       </div>

@@ -79,7 +79,7 @@ test('tracked stock decrements at checkout and low-stock shows on products', asy
 
   await page.goto('/products?filter=low');
   await page.getByLabel(/Search products/).fill('TEST-STOCK');
-  await expect(page.getByText('−100 g')).toBeVisible(); // 400g opening - 500g sold
+  await expect(page.getByText('-100 g')).toBeVisible(); // 400g opening - 500g sold
 });
 
 test('dashboard reflects counter sales in KPIs, chart and recent activity', async ({ page }) => {
