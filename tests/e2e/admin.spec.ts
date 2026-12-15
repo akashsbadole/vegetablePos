@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
+import { login } from './helpers';
 
 async function gotoPos(page: Page) {
-  await page.goto('/');
+  await login(page, '/');
   await expect(page.getByRole('button', { name: 'Onion, ₹30 per kg', exact: true })).toBeVisible({ timeout: 30_000 });
 }
 
@@ -19,7 +20,7 @@ test('shell navigation reaches dashboard, products and settings', async ({ page 
 });
 
 test('products: search by SKU, deactivate hides from counter', async ({ page }) => {
-  await page.goto('/products');
+  await login(page, '/products');
   await page.getByLabel(/Search products/).fill('ONION-500G');
   await expect(page.getByText('ONION-500G')).toBeVisible();
   await page.getByRole('button', { name: 'Deactivate Onion 500g' }).click();
@@ -30,7 +31,7 @@ test('products: search by SKU, deactivate hides from counter', async ({ page }) 
 });
 
 test('csv import: preview creates, updates price, skips bad rows; re-import idempotent', async ({ page }) => {
-  await page.goto('/products');
+  await login(page, '/products');
   await expect(page.getByRole('heading', { name: 'Products' })).toBeVisible();
   const csv = [
     'name,sku,category,unit,price,stock',
@@ -61,7 +62,7 @@ test('csv import: preview creates, updates price, skips bad rows; re-import idem
 });
 
 test('tracked stock decrements at checkout and low-stock shows on products', async ({ page }) => {
-  await page.goto('/products');
+  await login(page, '/products');
   await page.getByLabel(/Search products/).fill('TEST-STOCK');
   const csv = 'name,sku,category,unit,price,stock\nStock Tomato,TEST-STOCK,Daily Staples,kg,40,0.4\n';
   await page.getByLabel(/Import products CSV file/).setInputFiles({ name: 'stock.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
@@ -99,10 +100,21 @@ test('dashboard reflects counter sales in KPIs, chart and recent activity', asyn
 });
 
 test('settings save persists across reload', async ({ page }) => {
-  await page.goto('/settings');
+  await login(page, '/settings');
   await page.getByLabel(/Shop name/).fill('Test Sabzi Bhandar');
   await page.getByRole('button', { name: 'Save shop settings' }).click();
   await expect(page.getByText('Shop settings saved')).toBeVisible();
   await page.reload();
   await expect(page.getByLabel(/Shop name/)).toHaveValue('Test Sabzi Bhandar');
+});
+
+test('staff can use counter but cannot open owner-only products/settings', async ({ page }) => {
+  await login(page, '/', 'staff@local', 'staff1234');
+  await expect(page.getByRole('button', { name: 'Onion, ₹30 per kg', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Products/ })).toBeHidden();
+  await expect(page.getByRole('link', { name: /Settings/ })).toBeHidden();
+  await page.goto('/products');
+  await expect(page.getByRole('button', { name: 'Onion, ₹30 per kg', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByPlaceholder(/owner@yourshop/)).toBeVisible();
 });

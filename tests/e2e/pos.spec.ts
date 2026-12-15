@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
+import { login } from './helpers';
 
 async function gotoApp(page: Page) {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto('/');
+  await login(page, '/');
   await expect(page.getByRole('button', { name: 'Onion, ₹30 per kg', exact: true })).toBeVisible({ timeout: 30_000 });
   return errors;
 }

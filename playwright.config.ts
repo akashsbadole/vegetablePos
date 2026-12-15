@@ -18,6 +18,10 @@ export default defineConfig({
     url: `http://127.0.0.1:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 600_000,
+    env: {
+      AUTH_SECRET: 'playwright-test-secret-do-not-use-in-production',
+      AUTH_ALLOW_DEMO_USERS: 'true',
+    },
   },
   projects: [
     { name: 'desktop', use: { viewport: { width: 1366, height: 768 } } },

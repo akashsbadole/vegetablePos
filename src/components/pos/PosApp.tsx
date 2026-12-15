@@ -221,17 +221,17 @@ export default function PosApp() {
       {toast && <div role="status" aria-live="polite" className="fixed left-1/2 top-16 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-2xl bg-green-700 px-5 py-3 text-center text-lg font-black text-white shadow-xl"><span>{toast}</span>{lastBill && <button onClick={() => printBill(lastBill)} className="min-h-[44px] shrink-0 rounded-xl bg-white px-3 text-sm font-black text-green-800">Print bill</button>}</div>}
       <div className="flex min-h-0 flex-1">
         <main className="flex min-w-0 flex-1 flex-col">
-          <div className="shrink-0 space-y-2 p-3 pb-0">
+          <div className="shrink-0 space-y-1.5 p-2 pb-0">
             <VoiceBar lang={settings.voiceLang} speakOn={settings.speak} onLang={(l) => saveSettings({ voiceLang: l })} onSpeakToggle={() => saveSettings({ speak: !settings.speak })} onHeard={handleHeard}>
-            <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-slate-100 px-3 ring-2 ring-slate-300 focus-within:ring-slate-900">
-              <Search size={20} />
-              <input id="pos-search" aria-label="Search vegetable" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search vegetable…  ( / )" className="min-h-[56px] w-full bg-transparent text-lg font-bold outline-none short:min-h-[44px]" />
+            <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg bg-white px-3 ring-1 ring-slate-300 focus-within:ring-2 focus-within:ring-brand-600">
+              <Search size={18} />
+              <input id="pos-search" aria-label="Search vegetable" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search vegetable…  ( / )" className="min-h-[44px] w-full bg-transparent text-base font-semibold outline-none short:min-h-[40px]" />
             </label>
             </VoiceBar>
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              <button onClick={() => setCat('all')} aria-pressed={cat === 'all'} className={`min-h-[52px] shrink-0 rounded-full px-4 font-black short:min-h-[44px] ${cat === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-200'}`}>All</button>
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
+              <button onClick={() => setCat('all')} aria-pressed={cat === 'all'} className={`min-h-[40px] shrink-0 rounded-full px-3 text-sm font-bold short:min-h-[36px] ${cat === 'all' ? 'bg-ink text-white' : 'bg-white ring-1 ring-slate-300'}`}>All</button>
               {(Object.keys(CATEGORIES) as CategoryId[]).map((c) => (
-                <button key={c} onClick={() => setCat(c)} aria-pressed={cat === c} className={`min-h-[52px] shrink-0 rounded-full px-4 font-black short:min-h-[44px] ${CATEGORIES[c].badge} ${cat === c ? 'ring-4 ring-slate-900' : 'opacity-70'}`}>{cat === c ? '✓ ' : ''}{CATEGORIES[c].label}</button>
+                <button key={c} onClick={() => setCat(c)} aria-pressed={cat === c} className={`flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-3 text-sm font-bold short:min-h-[36px] ${CATEGORIES[c].badge} ${cat === c ? 'ring-2 ring-ink' : 'opacity-75'}`}><span className="h-2 w-2 rounded-full" style={{ background: CATEGORIES[c].dot }} aria-hidden="true" />{cat === c ? '✓ ' : ''}{CATEGORIES[c].label}</button>
               ))}
             </div>
           </div>

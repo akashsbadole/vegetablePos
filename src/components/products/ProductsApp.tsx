@@ -8,17 +8,19 @@ import {
 import { PRODUCT_TEMPLATE_CSV, importCreateProduct, parseCsv, planProductImport, type ImportPlan } from '@/lib/csv';
 import { Badge, Button, Card, Field, Input } from '@/components/ui/primitives';
 
-const PAGE = 50;
+const PAGE_SIZES = ['50', '100', 'all'] as const;
 type StatusFilter = 'all' | 'active' | 'inactive' | 'low';
 
 interface FormState { name: string; sku: string; category: CategoryId; unit: Unit; price: string; emoji: string; description: string; stock: string; tracked: boolean; aliases: string; hsn: string; gstRate: string; active: boolean }
 const emptyForm = (): FormState => ({ name: '', sku: '', category: 'staples', unit: 'kg', price: '', emoji: '🥬', description: '', stock: '', tracked: false, aliases: '', hsn: '', gstRate: '0', active: true });
 
 export default function ProductsApp() {
-  const products = useLiveQuery(() => db.products.orderBy('sort').toArray(), []) ?? [];
+  const allProducts = useLiveQuery(() => db.products.toArray(), []) ?? [];
+  const products = useMemo(() => [...allProducts].sort((a, b) => a.sort - b.sort), [allProducts]);
   const [q, setQ] = useState('');
   const [cat, setCat] = useState<'all' | CategoryId>('all');
   const [status, setStatus] = useState<StatusFilter>('all');
+  const [pageSize, setPageSize] = useState<(typeof PAGE_SIZES)[number]>('all');
   const [page, setPage] = useState(0);
   const [editing, setEditing] = useState<Product | 'new' | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
@@ -42,8 +44,12 @@ export default function ProductsApp() {
       (status === 'all' || (status === 'active' && p.active !== 0) || (status === 'inactive' && p.active === 0) || (status === 'low' && isLowStock(p))) &&
       (!needle || p.name.toLowerCase().includes(needle) || p.sku.toLowerCase().includes(needle) || (p.description ?? '').toLowerCase().includes(needle) || (p.aliases ?? []).some((a) => a.toLowerCase().includes(needle))));
   }, [products, q, cat, status]);
-  const pageRows = filtered.slice(page * PAGE, page * PAGE + PAGE);
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE));
+  const pageRows = useMemo(() => {
+    if (pageSize === 'all') return filtered;
+    const n = Number(pageSize);
+    return filtered.slice(page * n, page * n + n);
+  }, [filtered, page, pageSize]);
+  const pageCount = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(filtered.length / Number(pageSize)));
 
   const openNew = () => { setEditing('new'); setForm(emptyForm()); setFormError(''); };
   const openEdit = (p: Product) => {
@@ -225,9 +231,14 @@ export default function ProductsApp() {
               {pageRows.length === 0 && <tr><td colSpan={7} className="px-4 py-10 text-center font-semibold text-slate-500">No products match these filters.</td></tr>}
             </tbody>
           </table>
-          <div className="flex items-center justify-between px-4 py-3">
-            <span className="text-sm font-semibold text-slate-500">Page {page + 1} of {pageCount}</span>
-            <div className="flex gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <span className="text-sm font-semibold text-slate-500">Showing {pageRows.length} of {filtered.length} · Page {page + 1} of {pageCount}</span>
+            <div className="flex items-center gap-2">
+              <label className="text-sm font-semibold text-slate-500">Per page
+                <select value={pageSize} onChange={(e) => { setPageSize(e.target.value as typeof pageSize); setPage(0); }} aria-label="Rows per page" className="ml-1 min-h-[40px] rounded-lg px-2 font-semibold ring-1 ring-slate-300">
+                  <option value="50">50</option><option value="100">100</option><option value="all">All</option>
+                </select>
+              </label>
               <Button variant="secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
               <Button variant="secondary" disabled={page >= pageCount - 1} onClick={() => setPage(page + 1)}>Next</Button>
             </div>
