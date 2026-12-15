@@ -1,0 +1,3 @@
+name,sku,category,unit,price,description,stock,emoji,aliases,hsn,gstRate
+Example Onion,EXAMPLE-ONION,Daily Staples,kg,30,Fresh sample row - delete me,50,🧅,pyaz;kanda,0701,0
+Example Spinach Bunch,EXAMPLE-SPINACH,Leafy Greens,bunch,20,Sample row - delete me,,🍃,palak,,0

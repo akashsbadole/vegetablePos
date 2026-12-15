@@ -7,8 +7,12 @@ export type PayMode = 'cash' | 'upi' | 'udhar';
 export type Rounding = 'none' | 'rupee' | 'half';
 
 /** All money is integer paise. Quantity is integer milli-units (grams for kg, 1000 = 1 bunch/pc). */
-export interface Product { id: string; name: string; emoji: string; category: CategoryId; unit: Unit; rate: number; sort: number; updatedAt: number; dirty: 0 | 1; variantLabel?: string; packQty?: number; hsn?: string; gstRate?: number; aliases?: string[] }
-export interface Line { pid: string; name: string; emoji: string; unit: Unit; rate: number; qty: number; variantLabel?: string; hsn?: string; gstRate?: number }
+export interface Product {
+  id: string; sku: string; name: string; emoji: string; category: CategoryId; unit: Unit; rate: number; sort: number;
+  updatedAt: number; dirty: 0 | 1; description?: string; stockQty?: number | null; active?: 0 | 1;
+  variantLabel?: string; packQty?: number; hsn?: string; gstRate?: number; aliases?: string[];
+}
+export interface Line { pid: string; name: string; emoji: string; unit: Unit; rate: number; qty: number; variantLabel?: string; hsn?: string; gstRate?: number; category?: CategoryId }
 export interface Bill {
   id: string; token: number; day: string; createdAt: number; mode: PayMode; lines: Line[];
   subtotal: number; roundOff: number; total: number; tendered: number | null;
@@ -16,43 +20,81 @@ export interface Bill {
   taxTotal?: number; cgst?: number; sgst?: number; igst?: number;
   shopName?: string; gstin?: string;
 }
-export interface Udhar { id: string; billId: string; name: string; phone: string; amount: number; createdAt: number; settled: 0 | 1; settledAt: number | null; updatedAt: number; synced: 0 | 1 }
+export interface Udhar { id: string; billId: string; name: string; phone: string; amount: number; paidAmount?: number; createdAt: number; settled: 0 | 1; settledAt: number | null; updatedAt: number; synced: 0 | 1 }
+export interface UdharPayment { id: string; udharId: string; amount: number; createdAt: number; note?: string }
+export const udharOutstanding = (u: Udhar): number => Math.max(0, u.amount - (u.paidAmount ?? 0));
+export const isLowStock = (p: Product): boolean => p.stockQty != null && p.stockQty <= 0;
 export interface Held { id: string; createdAt: number; lines: Line[] }
 export type VoiceLang = 'hi-IN' | 'mr-IN' | 'en-IN';
-export interface Settings { shopName: string; upiId: string; rounding: Rounding; voiceLang: VoiceLang; speak: boolean; gstin: string; shopState: string; autoPrint: boolean }
+export interface Settings { shopName: string; upiId: string; rounding: Rounding; voiceLang: VoiceLang; speak: boolean; gstin: string; shopState: string; autoPrint: boolean; catalogSeeded?: boolean }
 
 export const DEFAULT_SETTINGS: Settings = { shopName: 'Sabzi Mandi', upiId: '', rounding: 'none', voiceLang: 'hi-IN', speak: true, gstin: '', shopState: '', autoPrint: false };
 
-export const CATEGORIES: Record<CategoryId, { label: string; badge: string; tile: string }> = {
-  leafy: { label: 'Leafy Greens', badge: 'bg-green-600 text-white', tile: 'border-green-600 bg-green-50' },
-  staples: { label: 'Daily Staples', badge: 'bg-amber-400 text-black', tile: 'border-amber-500 bg-amber-50' },
-  roots: { label: 'Roots & Tubers', badge: 'bg-orange-700 text-white', tile: 'border-orange-700 bg-orange-50' },
-  seasonal: { label: 'Seasonal', badge: 'bg-rose-600 text-white', tile: 'border-rose-600 bg-rose-50' },
-  herbs: { label: 'Herbs & Spices', badge: 'bg-teal-600 text-white', tile: 'border-teal-600 bg-teal-50' },
+export const CATEGORIES: Record<CategoryId, { label: string; badge: string; tile: string; dot: string }> = {
+  leafy: { label: 'Leafy Greens', badge: 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200', tile: '', dot: '#059669' },
+  staples: { label: 'Daily Staples', badge: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', tile: '', dot: '#d97706' },
+  roots: { label: 'Roots & Tubers', badge: 'bg-orange-50 text-orange-800 ring-1 ring-orange-200', tile: '', dot: '#ea580c' },
+  seasonal: { label: 'Seasonal', badge: 'bg-rose-50 text-rose-800 ring-1 ring-rose-200', tile: '', dot: '#e11d48' },
+  herbs: { label: 'Herbs & Spices', badge: 'bg-teal-50 text-teal-800 ring-1 ring-teal-200', tile: '', dot: '#0d9488' },
 };
 
 type PosDB = Dexie & {
   products: Table<Product, string>; bills: Table<Bill, string>; udhar: Table<Udhar, string>;
+  udharPayments: Table<UdharPayment, string>;
   held: Table<Held, string>; settings: Table<{ key: string; value: Settings }, string>;
 };
 export const db = new Dexie('veg-pos') as PosDB;
 db.version(1).stores({ products: 'id,category,dirty', bills: 'id,day,synced', udhar: 'id,settled,synced', held: 'id,createdAt', settings: 'key' });
 db.version(2).stores({ products: 'id,category,dirty', bills: 'id,day,synced', udhar: 'id,settled,synced', held: 'id,createdAt', settings: 'key' });
+db.version(3).stores({ products: 'id,category,dirty,&sku', bills: 'id,day,synced', udhar: 'id,settled,synced', udharPayments: 'id,udharId,createdAt', held: 'id,createdAt', settings: 'key' })
+  .upgrade(async (tx) => {
+    await tx.table<Product, string>('products').toCollection().modify((p) => {
+      p.sku ??= p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').toUpperCase();
+      p.active ??= 1; p.stockQty ??= null;
+    });
+    await tx.table<Udhar, string>('udhar').toCollection().modify((u) => { u.paidAmount ??= u.settled ? u.amount : 0; });
+  });
 
 const slug = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
-export async function seedProducts(): Promise<void> {
+export const slugify = slug;
+
+export async function reseedMissing(): Promise<number> {
+  let added = 0;
   await db.transaction('rw', db.products, async () => {
     const now = Date.now();
-    const existing = new Set(await db.products.toCollection().primaryKeys());
-    const missing = CATALOG.map((c, i) => ({ c, i })).filter(({ c }) => !existing.has(slug(c.name)));
+    const existingSkus = new Set((await db.products.toCollection().primaryKeys()).map(String));
+    const bySku = new Map((await db.products.toArray()).map((p) => [p.sku, p]));
+    const missing = CATALOG.map((c, i) => ({ c, i })).filter(({ c }) => !bySku.has(slug(c.name).toUpperCase()));
+    void existingSkus;
     if (!missing.length) return;
     await db.products.bulkAdd(missing.map(({ c, i }) => ({
-      id: slug(c.name), name: c.name, emoji: c.emoji, category: c.category, unit: c.unit,
-      rate: c.rate, sort: i, updatedAt: now, dirty: 1 as const,
+      id: slug(c.name), sku: slug(c.name).toUpperCase(), name: c.name, emoji: c.emoji, category: c.category, unit: c.unit,
+      rate: c.rate, sort: i, updatedAt: now, dirty: 1 as const, active: 1 as const, stockQty: null,
       variantLabel: c.variantLabel, packQty: c.packQty, hsn: c.hsn, gstRate: c.gstRate ?? 0, aliases: c.aliases,
     })));
+    added = missing.length;
   });
+  return added;
+}
+
+export async function seedProducts(): Promise<void> {
+  const row = await db.settings.get('app');
+  if (row?.value.catalogSeeded) return;
+  const count = await db.products.count();
+  if (count > 0) {
+    // Existing install (pre-flag): backfill identity fields, mark seeded, never resurrect.
+    await db.transaction('rw', db.products, db.settings, async () => {
+      await db.products.toCollection().modify((p) => {
+        p.sku ??= slug(p.name).toUpperCase(); p.active ??= 1; p.stockQty ??= null;
+      });
+      await db.settings.put({ key: 'app', value: { ...DEFAULT_SETTINGS, ...(row?.value ?? {}), catalogSeeded: true } });
+    });
+    return;
+  }
+  await reseedMissing();
+  const fresh = await db.settings.get('app');
+  await db.settings.put({ key: 'app', value: { ...DEFAULT_SETTINGS, ...(fresh?.value ?? {}), catalogSeeded: true } });
 }
 
 export const uid = (): string =>
@@ -120,4 +162,23 @@ export function downloadCsv(name: string, rows: unknown[][]): void {
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/** Record a (partial) udhar payment in one transaction; flips settled when fully paid. Returns new outstanding. */
+export async function recordUdharPayment(udharId: string, amountPaise: number, note?: string): Promise<number> {
+  let outstanding = 0;
+  await db.transaction('rw', db.udhar, db.udharPayments, async () => {
+    const u = await db.udhar.get(udharId);
+    if (!u) throw new Error('Udhar record not found');
+    const due = udharOutstanding(u);
+    const amt = Math.min(Math.max(Math.round(amountPaise), 0), due);
+    if (amt <= 0) { outstanding = due; return; }
+    const now = Date.now();
+    await db.udharPayments.add({ id: uid(), udharId, amount: amt, createdAt: now, note: note || undefined });
+    const paid = (u.paidAmount ?? 0) + amt;
+    const settled = paid >= u.amount;
+    await db.udhar.update(udharId, { paidAmount: paid, settled: settled ? 1 : 0, settledAt: settled ? now : u.settledAt, updatedAt: now, synced: 0 });
+    outstanding = u.amount - paid;
+  });
+  return outstanding;
 }

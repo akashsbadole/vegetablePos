@@ -81,9 +81,9 @@ export default function CartPanel(p: Props) {
   );
 
   return (
-    <aside className={`fixed inset-x-0 bottom-0 z-30 flex flex-col border-t-4 border-slate-900 bg-white md:static md:z-auto md:w-[35%] md:min-w-[340px] md:max-w-[640px] md:flex-none md:border-l-4 md:border-t-0 ${p.open ? 'max-md:h-[90dvh]' : ''}`}>
-      <button onClick={() => p.setOpen(!p.open)} className="flex min-h-[64px] w-full items-center justify-between bg-slate-900 px-4 text-white md:hidden">
-        <span className="flex items-center gap-2 text-lg font-black"><ShoppingBasket /> {p.lines.length} item{p.lines.length === 1 ? '' : 's'}</span>
+    <aside className={`fixed inset-x-0 bottom-0 z-30 flex flex-col border-t border-slate-200 bg-white shadow-card md:static md:z-auto md:w-[35%] md:min-w-[340px] md:max-w-[640px] md:flex-none md:border-l md:border-t-0 ${p.open ? 'max-md:h-[90dvh]' : ''}`}>
+      <button onClick={() => p.setOpen(!p.open)} className="flex min-h-[64px] w-full items-center justify-between bg-ink px-4 text-white md:hidden">
+        <span className="flex items-center gap-2 text-lg font-bold"><ShoppingBasket /> {p.lines.length} item{p.lines.length === 1 ? '' : 's'}{p.held.length > 0 && <span className="rounded-full bg-amber-300 px-2 py-0.5 text-xs font-black text-black">Held {p.held.length} ⏸</span>}</span>
         <span className="flex items-center gap-2 text-2xl font-black tabular-nums">{money(total)} {p.open ? <ChevronDown /> : <ChevronUp />}</span>
       </button>
       <div className={`${p.open ? 'flex' : 'hidden'} min-h-0 flex-1 flex-col md:flex`}>
@@ -118,7 +118,7 @@ export default function CartPanel(p: Props) {
           ))}
           {sel && <WeightPad line={sel} onQty={(q) => p.onQty(sel.pid, q)} onClose={() => p.onSelect(null)} />}
         </div>
-        <div className="mt-auto max-h-[62dvh] shrink-0 overflow-y-auto border-t-4 border-slate-900 bg-white p-2">
+        <div className="mt-auto max-h-[62dvh] shrink-0 overflow-y-auto border-t border-slate-200 bg-white p-2">
           {p.settings.rounding !== 'none' && total !== subtotal && (
             <div className="flex justify-between text-sm font-bold text-slate-600"><span>Subtotal {money(subtotal)}</span><span>Round-off {total - subtotal > 0 ? '+' : '−'}{money(Math.abs(total - subtotal))}</span></div>
           )}

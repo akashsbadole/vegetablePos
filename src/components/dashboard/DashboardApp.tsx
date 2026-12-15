@@ -1,0 +1,204 @@
+'use client';
+import { useEffect, useMemo, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import Link from 'next/link';
+import { Download } from 'lucide-react';
+import {
+  DEFAULT_SETTINGS, type Bill, type Settings, db, downloadCsv, money, qtyText, recordUdharPayment, seedProducts, today, udharOutstanding,
+} from '@/lib/pos';
+import { summarise, totalOutstanding } from '@/lib/report';
+import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import BillPrint from '@/components/pos/BillPrint';
+import BillDetail from './BillDetail';
+import { DailyBars, ModeDonut, TopBars } from './charts';
+
+const shiftDay = (iso: string, delta: number): string => {
+  const d = new Date(`${iso}T00:00:00`); d.setDate(d.getDate() + delta);
+  return d.toLocaleDateString('en-CA');
+};
+
+export default function DashboardApp() {
+  const now = today();
+  const [preset, setPreset] = useState<'today' | '7d' | '30d' | 'custom'>('today');
+  const [from, setFrom] = useState(now);
+  const [to, setTo] = useState(now);
+  const [selBill, setSelBill] = useState<string | null>(null);
+  const [payFor, setPayFor] = useState<string | null>(null);
+  const [payAmt, setPayAmt] = useState('');
+  const [payNote, setPayNote] = useState('');
+  const [printBillState, setPrintBillState] = useState<Bill | null>(null);
+
+  useEffect(() => { seedProducts(); }, []);
+  useEffect(() => {
+    if (preset === 'today') { setFrom(now); setTo(now); }
+    if (preset === '7d') { setFrom(shiftDay(now, -6)); setTo(now); }
+    if (preset === '30d') { setFrom(shiftDay(now, -29)); setTo(now); }
+  }, [preset, now]);
+
+  const bills = useLiveQuery(() => db.bills.where('day').between(from, to, true, true).toArray(), [from, to]) ?? [];
+  const allBillsForActivity = bills;
+  const products = useLiveQuery(() => db.products.toArray(), []) ?? [];
+  const udharAll = useLiveQuery(() => db.udhar.toArray(), []) ?? [];
+  const payments = useLiveQuery(() => db.udharPayments.toArray(), []) ?? [];
+  const settingsRow = useLiveQuery(() => db.settings.get('app'), []);
+  const settings: Settings = { ...DEFAULT_SETTINGS, ...(settingsRow?.value ?? {}) };
+
+  const report = useMemo(() => summarise(bills, from, to, products), [bills, from, to, products]);
+  const outstandingRecs = udharAll.filter((u) => !u.settled && udharOutstanding(u) > 0).sort((a, b) => a.createdAt - b.createdAt);
+  const owed = totalOutstanding(udharAll);
+  const lowStock = products.filter((p) => p.active !== 0 && p.stockQty != null && p.stockQty <= 0);
+
+  const activity = useMemo(() => {
+    const fromTs = new Date(`${from}T00:00:00`).getTime();
+    const toTs = new Date(`${to}T23:59:59`).getTime();
+    const items: { ts: number; label: string; amount: number; bill?: Bill }[] = [];
+    for (const b of allBillsForActivity) items.push({ ts: b.createdAt, label: `Bill #${b.token} · ${b.mode.toUpperCase()}`, amount: b.total, bill: b });
+    for (const u of udharAll) if (u.createdAt >= fromTs && u.createdAt <= toTs) items.push({ ts: u.createdAt, label: `Udhar to ${u.name}`, amount: u.amount });
+    for (const p of payments) if (p.createdAt >= fromTs && p.createdAt <= toTs) {
+      const u = udharAll.find((x) => x.id === p.udharId);
+      items.push({ ts: p.createdAt, label: `Udhar payment from ${u?.name ?? 'customer'}`, amount: -p.amount });
+    }
+    return items.sort((a, b) => b.ts - a.ts).slice(0, 25);
+  }, [allBillsForActivity, udharAll, payments, from, to]);
+
+  const printBill = (b: Bill) => {
+    setPrintBillState(b);
+    setSelBill(b.id);
+    requestAnimationFrame(() => setTimeout(() => window.print(), 60));
+  };
+
+  const exportBills = () => downloadCsv(`bills-${from}-to-${to}.csv`, [
+    ['Token', 'Date', 'Time', 'Mode', 'Items', 'Subtotal (₹)', 'Round-off (₹)', 'Tax (₹)', 'Total (₹)', 'Customer', 'Phone'],
+    ...[...bills].sort((a, b) => a.createdAt - b.createdAt).map((b) => [
+      b.token, b.day, new Date(b.createdAt).toLocaleTimeString('en-IN'), b.mode.toUpperCase(),
+      b.lines.map((l) => `${l.name}${l.variantLabel ? ` (${l.variantLabel})` : ''} ${qtyText(l)}`).join('; '), b.subtotal / 100, b.roundOff / 100, (b.taxTotal ?? 0) / 100, b.total / 100, b.customerName ?? '', b.customerPhone ?? '',
+    ]),
+  ]);
+  const exportUdhar = () => downloadCsv(`udhar-${from}-to-${to}.csv`, [
+    ['Date', 'Name', 'Phone', 'Amount (₹)', 'Paid (₹)', 'Outstanding (₹)', 'Status'],
+    ...[...udharAll].sort((a, b) => a.createdAt - b.createdAt).map((u) => [new Date(u.createdAt).toLocaleDateString('en-IN'), u.name, u.phone, u.amount / 100, (u.paidAmount ?? 0) / 100, udharOutstanding(u) / 100, u.settled ? 'PAID' : 'DUE']),
+  ]);
+
+  const doRecordPayment = async (id: string) => {
+    const u = udharAll.find((x) => x.id === id);
+    if (!u) return;
+    const amt = Math.round(parseFloat(payAmt || String(udharOutstanding(u) / 100)) * 100);
+    if (!(amt > 0)) return;
+    await recordUdharPayment(id, amt, payNote || undefined);
+    setPayFor(null); setPayAmt(''); setPayNote('');
+  };
+
+  const shownBill = bills.find((b) => b.id === selBill) ?? null;
+  const presets: { v: typeof preset; l: string }[] = [{ v: 'today', l: 'Today' }, { v: '7d', l: '7 days' }, { v: '30d', l: '30 days' }, { v: 'custom', l: 'Custom' }];
+
+  return (
+    <main className="min-h-0 flex-1 overflow-y-auto print:hidden">
+      <div className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Dashboard</h1>
+            <p className="font-semibold text-slate-500">{from} → {to}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="Date range" className="flex gap-1 rounded-lg bg-white p-1 ring-1 ring-slate-200">
+              {presets.map((p) => (
+                <button key={p.v} onClick={() => setPreset(p.v)} aria-pressed={preset === p.v} className={`min-h-[40px] rounded-md px-3 text-sm font-bold ${preset === p.v ? 'bg-ink text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{p.l}</button>
+              ))}
+            </div>
+            {preset === 'custom' && (
+              <>
+                <Input type="date" aria-label="From date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} className="w-auto" />
+                <Input type="date" aria-label="To date" value={to} min={from} onChange={(e) => setTo(e.target.value)} className="w-auto" />
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {[
+            { l: 'Total sales', v: money(report.sales), s: `${report.billCount} bills · ${report.itemCount} items` },
+            { l: 'Average bill', v: money(report.avgBill), s: 'per bill in range' },
+            { l: 'Udhar due', v: money(owed), s: `${outstandingRecs.length} customers owe` },
+            { l: 'Tax collected', v: money(report.taxCollected), s: settings.gstin ? `GSTIN ${settings.gstin}` : 'No GSTIN — exempt' },
+          ].map((k) => (
+            <Card key={k.l}><div className="text-sm font-bold text-slate-500">{k.l}</div><div className="mt-1 text-3xl font-extrabold tabular-nums tracking-tight">{k.v}</div><div className="text-sm font-medium text-slate-500">{k.s}</div></Card>
+          ))}
+        </div>
+
+        {lowStock.length > 0 && (
+          <Card className="border-rose-200 bg-rose-50">
+            <p className="font-bold text-rose-800">Low stock: {lowStock.map((p) => p.name).join(', ')} <Link href="/products?filter=low" className="underline">Review products</Link></p>
+          </Card>
+        )}
+
+        <div className="grid gap-4 lg:grid-cols-5">
+          <Card className="lg:col-span-3"><h2 className="mb-2 text-lg font-extrabold">Sales by day</h2><DailyBars data={report.days} /></Card>
+          <Card className="lg:col-span-2"><h2 className="mb-2 text-lg font-extrabold">Payment modes</h2><ModeDonut data={report.modes} /></Card>
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Card><h2 className="mb-3 text-lg font-extrabold">Top products <span className="text-sm font-semibold text-slate-500">(pre round-off)</span></h2><TopBars items={report.top} /></Card>
+          <Card>
+            <h2 className="mb-3 text-lg font-extrabold">Recent activity</h2>
+            {activity.length === 0 && <p className="text-slate-500">No activity in this range.</p>}
+            <ul className="divide-y divide-slate-100">
+              {activity.map((a, i) => (
+                <li key={`${a.ts}-${i}`} className="flex items-center gap-2 py-2">
+                  <span className="min-w-0 flex-1">
+                    {a.bill ? (
+                      <button onClick={() => setSelBill(selBill === a.bill!.id ? null : a.bill!.id)} className="min-h-[44px] text-left font-bold text-brand-700 underline-offset-2 hover:underline">{a.label}</button>
+                    ) : <span className="font-semibold">{a.label}</span>}
+                    <span className="block text-xs font-medium text-slate-500">{new Date(a.ts).toLocaleString('en-IN')}</span>
+                  </span>
+                  <span className={`font-bold tabular-nums ${a.amount < 0 ? 'text-brand-700' : ''}`}>{a.amount < 0 ? `−${money(-a.amount)}` : money(a.amount)}</span>
+                </li>
+              ))}
+            </ul>
+            {shownBill && <div className="mt-3"><BillDetail bill={shownBill} settings={settings} onPrint={printBill} /></div>}
+          </Card>
+        </div>
+
+        <Card>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-extrabold">Udhar outstanding · {money(owed)}</h2>
+            <div className="flex gap-2">
+              <Button variant="secondary" onClick={exportBills}><Download size={17} /> Bills CSV</Button>
+              <Button variant="secondary" onClick={exportUdhar}><Download size={17} /> Udhar CSV</Button>
+            </div>
+          </div>
+          {outstandingRecs.length === 0 && <p className="text-slate-500">No pending udhar. 🎉</p>}
+          <ul className="divide-y divide-slate-100">
+            {outstandingRecs.map((u) => {
+              const due = udharOutstanding(u);
+              const paid = u.paidAmount ?? 0;
+              return (
+                <li key={u.id} className="py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 flex-1">
+                      <span className="font-bold">{u.name}</span>
+                      <span className="block text-sm font-medium text-slate-500">{u.phone || 'no phone'} · {new Date(u.createdAt).toLocaleDateString('en-IN')} · paid {money(paid)} of {money(u.amount)}</span>
+                    </span>
+                    <Badge tone="amber">Due {money(due)}</Badge>
+                    <Button variant="secondary" onClick={() => { setPayFor(payFor === u.id ? null : u.id); setPayAmt(String(due / 100)); }}>Record payment</Button>
+                  </div>
+                  {payFor === u.id && (
+                    <div className="mt-2 flex flex-wrap items-end gap-2 rounded-lg bg-slate-50 p-3 ring-1 ring-slate-200">
+                      <label className="text-sm font-bold text-slate-600">Amount ₹<Input type="number" inputMode="decimal" min={0} step="0.5" value={payAmt} onChange={(e) => setPayAmt(e.target.value)} className="mt-1 w-36" aria-label="Payment amount" /></label>
+                      <label className="text-sm font-bold text-slate-600">Note (optional)<Input value={payNote} onChange={(e) => setPayNote(e.target.value)} placeholder="e.g. cash" className="mt-1 w-44" aria-label="Payment note" /></label>
+                      <Button onClick={() => void doRecordPayment(u.id)}>Save payment</Button>
+                      <Button variant="secondary" onClick={() => void recordUdharPayment(u.id, due).then(() => setPayFor(null))}>Mark fully paid</Button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {udharAll.some((u) => u.settled) && (
+            <p className="mt-2 text-sm font-medium text-slate-500">Settled records: {udharAll.filter((u) => u.settled).length} (see Udhar CSV for the full ledger)</p>
+          )}
+        </Card>
+        <p className="pb-4 text-center text-xs font-medium text-slate-400">Totals come from saved bills; top products are pre round-off.</p>
+      </div>
+      <BillPrint bill={printBillState} settings={settings} />
+    </main>
+  );
+}

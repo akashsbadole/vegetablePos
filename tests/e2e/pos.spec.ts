@@ -59,36 +59,42 @@ test('hold and resume preserves the cart', async ({ page }) => {
   await expect(page.getByText('₹10', { exact: true }).filter({ visible: true }).first()).toBeVisible();
 });
 
-test('udhar requires name, appears in ledger, mark paid clears it', async ({ page }) => {
+test('udhar requires name, partial payment reduces due, full payment clears it', async ({ page }) => {
   await gotoApp(page);
-  await addKg(page, 'Cucumber, ₹40 per kg', '500g');
+  await addKg(page, 'Cucumber, ₹40 per kg', '500g'); // ₹20 udhar
   await page.getByRole('button', { name: 'UDHAR' }).click();
   await expect(page.getByRole('button', { name: /SAVE UDHAR/ })).toBeDisabled();
   await page.getByPlaceholder(/Customer name/).fill('Ramesh');
   await page.getByRole('button', { name: /SAVE UDHAR/ }).click();
   await expect(page.getByRole('status')).toContainText('UDHAR');
-  await page.getByRole('button', { name: /Summary/ }).click();
-  const drawer = page.getByRole('dialog');
-  await expect(drawer.getByText('Ramesh')).toBeVisible();
-  await drawer.getByRole('button', { name: 'Paid' }).click();
-  await expect(drawer.getByText('No pending udhar.')).toBeVisible();
+  await page.getByRole('link', { name: 'Summary' }).click();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+  await expect(page.getByText('Ramesh').first()).toBeVisible();
+  await page.getByRole('button', { name: /Record payment/ }).first().click();
+  await page.getByLabel('Payment amount').fill('10');
+  await page.getByRole('button', { name: 'Save payment' }).click();
+  await expect(page.getByText('Due ₹10')).toBeVisible();
+  await page.getByRole('button', { name: /Record payment/ }).first().click();
+  await page.getByRole('button', { name: /Mark fully paid/ }).click();
+  await expect(page.getByText(/No pending udhar/)).toBeVisible();
 });
 
-test('rupee rounding reconciles cart, bill and summary; CSV matches', async ({ page }) => {
+test('rupee rounding reconciles cart, bill and dashboard; CSV matches', async ({ page }) => {
   await gotoApp(page);
-  await page.getByRole('button', { name: /Summary/ }).click();
+  await page.goto('/settings');
   await page.getByRole('button', { name: 'Nearest ₹1' }).click();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page.getByText('Rounding saved')).toBeVisible();
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Onion, ₹30 per kg', exact: true })).toBeVisible();
   await addKg(page, 'Onion, ₹30 per kg', '250g'); // ₹7.50 -> ₹8
   await checkoutCashExact(page);
   await expect(page.getByRole('status')).toContainText('Order #101 saved · ₹8 · CASH');
-  await page.getByRole('button', { name: /Summary/ }).click();
-  const drawer = page.getByRole('dialog');
-  await expect(drawer.getByText('₹8', { exact: true }).first()).toBeVisible();
+  await page.getByRole('link', { name: 'Summary' }).click();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+  await expect(page.getByText('Total sales').locator('..').getByText('₹8', { exact: true })).toBeVisible();
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    drawer.getByRole('button', { name: /Bills CSV/ }).click(),
+    page.getByRole('button', { name: /Bills CSV/ }).click(),
   ]);
   const stream = await download.createReadStream();
   const chunks: Buffer[] = [];

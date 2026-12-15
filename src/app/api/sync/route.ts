@@ -29,6 +29,12 @@ ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS pack_qty integer;
 ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS hsn text;
 ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS gst_rate numeric NOT NULL DEFAULT 0;
 ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS aliases jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS sku text;
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS description text;
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS stock_qty bigint;
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true;
+CREATE UNIQUE INDEX IF NOT EXISTS pos_products_sku_idx ON pos_products (sku) WHERE sku IS NOT NULL;
+ALTER TABLE pos_udhar ADD COLUMN IF NOT EXISTS paid_amount integer NOT NULL DEFAULT 0;
 ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS tax_total integer NOT NULL DEFAULT 0;
 ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS cgst integer NOT NULL DEFAULT 0;
 ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS sgst integer NOT NULL DEFAULT 0;
@@ -69,11 +75,12 @@ export async function POST(req: Request) {
       await client.query('BEGIN');
       for (const p of products) {
         await client.query(
-          `INSERT INTO pos_products (id,name,emoji,category,unit,rate,updated_at,variant_label,pack_qty,hsn,gst_rate,aliases) VALUES ($1,$2,$3,$4,$5,$6,to_timestamp($7/1000.0),$8,$9,$10,$11,$12::jsonb)
-           ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, emoji=EXCLUDED.emoji, category=EXCLUDED.category, unit=EXCLUDED.unit, rate=EXCLUDED.rate, updated_at=EXCLUDED.updated_at,
-             variant_label=EXCLUDED.variant_label, pack_qty=EXCLUDED.pack_qty, hsn=EXCLUDED.hsn, gst_rate=EXCLUDED.gst_rate, aliases=EXCLUDED.aliases
+          `INSERT INTO pos_products (id,sku,name,emoji,category,unit,rate,updated_at,variant_label,pack_qty,hsn,gst_rate,aliases,description,stock_qty,active) VALUES ($1,$2,$3,$4,$5,$6,$7,to_timestamp($8/1000.0),$9,$10,$11,$12,$13::jsonb,$14,$15,$16)
+           ON CONFLICT (id) DO UPDATE SET sku=EXCLUDED.sku, name=EXCLUDED.name, emoji=EXCLUDED.emoji, category=EXCLUDED.category, unit=EXCLUDED.unit, rate=EXCLUDED.rate, updated_at=EXCLUDED.updated_at,
+             variant_label=EXCLUDED.variant_label, pack_qty=EXCLUDED.pack_qty, hsn=EXCLUDED.hsn, gst_rate=EXCLUDED.gst_rate, aliases=EXCLUDED.aliases,
+             description=EXCLUDED.description, stock_qty=EXCLUDED.stock_qty, active=EXCLUDED.active
            WHERE pos_products.updated_at <= EXCLUDED.updated_at`,
-          [p.id, p.name, p.emoji, p.category, p.unit, p.rate, p.updatedAt, p.variantLabel ?? null, p.packQty ?? null, p.hsn ?? null, p.gstRate ?? 0, JSON.stringify(p.aliases ?? [])]);
+          [p.id, p.sku ?? null, p.name, p.emoji, p.category, p.unit, p.rate, p.updatedAt, p.variantLabel ?? null, p.packQty ?? null, p.hsn ?? null, p.gstRate ?? 0, JSON.stringify(p.aliases ?? []), p.description ?? null, p.stockQty ?? null, p.active !== 0]);
       }
       for (const b of bills) {
         const taxTotal = srvTax(b.lines);
@@ -86,11 +93,11 @@ export async function POST(req: Request) {
       }
       for (const u of udhar) {
         await client.query(
-          `INSERT INTO pos_udhar (id,bill_id,name,phone,amount,created_at,settled,settled_at,updated_at)
-           VALUES ($1,$2,$3,$4,$5,to_timestamp($6/1000.0),$7,CASE WHEN $8::bigint IS NULL THEN NULL ELSE to_timestamp($8::bigint/1000.0) END,to_timestamp($9/1000.0))
-           ON CONFLICT (id) DO UPDATE SET settled=EXCLUDED.settled, settled_at=EXCLUDED.settled_at, updated_at=EXCLUDED.updated_at
+          `INSERT INTO pos_udhar (id,bill_id,name,phone,amount,paid_amount,created_at,settled,settled_at,updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,to_timestamp($7/1000.0),$8,CASE WHEN $9::bigint IS NULL THEN NULL ELSE to_timestamp($9::bigint/1000.0) END,to_timestamp($10/1000.0))
+           ON CONFLICT (id) DO UPDATE SET amount=EXCLUDED.amount, paid_amount=EXCLUDED.paid_amount, settled=EXCLUDED.settled, settled_at=EXCLUDED.settled_at, updated_at=EXCLUDED.updated_at
            WHERE pos_udhar.updated_at <= EXCLUDED.updated_at`,
-          [u.id, u.billId, u.name, u.phone, u.amount, u.createdAt, u.settled === 1, u.settledAt, u.updatedAt]);
+          [u.id, u.billId, u.name, u.phone, u.amount, u.paidAmount ?? (u.settled ? u.amount : 0), u.createdAt, u.settled === 1, u.settledAt, u.updatedAt]);
       }
       await client.query('COMMIT');
     } catch (e) {

@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import Link from 'next/link';
 import { BarChart3, Pencil, RefreshCw, Search, Wifi, WifiOff } from 'lucide-react';
 import {
   CATEGORIES, DEFAULT_SETTINGS, type Bill, type CategoryId, type Held, type Line, type PayMode, type Product, type Settings,
@@ -11,7 +12,6 @@ import VoiceBar from './VoiceBar';
 import { syncNow, type SyncResult } from '@/lib/sync';
 import ItemGrid from './ItemGrid';
 import CartPanel from './CartPanel';
-import SummaryDrawer from './SummaryDrawer';
 import BillPrint from './BillPrint';
 
 export default function PosApp() {
@@ -24,7 +24,6 @@ export default function PosApp() {
   const [cat, setCat] = useState<'all' | CategoryId>('all');
   const [editMode, setEditMode] = useState(false);
   const [drawer, setDrawer] = useState(false);
-  const [summary, setSummary] = useState(false);
   const [toast, setToast] = useState('');
   const [online, setOnline] = useState(true);
   const [sync, setSync] = useState<SyncResult | 'syncing'>('ok');
@@ -42,6 +41,7 @@ export default function PosApp() {
   const bills = useLiveQuery(() => db.bills.where('day').equals(day).toArray(), [day]) ?? [];
   const pending = useLiveQuery(async () =>
     (await db.bills.where('synced').equals(0).count()) + (await db.udhar.where('synced').equals(0).count()) + (await db.products.where('dirty').equals(1).count()), []) ?? 0;
+  const activeProducts = useMemo(() => (products ?? []).filter((p) => p.active !== 0), [products]);
   const settings: Settings = { ...DEFAULT_SETTINGS, ...(settingsRow?.value ?? {}) };
   const nextToken = Math.max(100, ...bills.map((b) => b.token)) + 1;
 
@@ -64,7 +64,7 @@ export default function PosApp() {
       if (e.key === '/' && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) {
         e.preventDefault(); document.getElementById('pos-search')?.focus();
       }
-      if (e.key === 'Escape') { setSummary(false); setDrawer(false); }
+      if (e.key === 'Escape') { setDrawer(false); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -89,11 +89,11 @@ export default function PosApp() {
 
   const list = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    return (products ?? [])
-      .filter((p) => (cat === 'all' || p.category === cat) && (!needle || p.name.toLowerCase().includes(needle) || (p.variantLabel ?? '').toLowerCase().includes(needle) || (p.aliases ?? []).some((a) => a.toLowerCase().includes(needle))))
+    return activeProducts
+      .filter((p) => (cat === 'all' || p.category === cat) && (!needle || p.name.toLowerCase().includes(needle) || p.sku.toLowerCase().includes(needle) || (p.description ?? '').toLowerCase().includes(needle) || (p.variantLabel ?? '').toLowerCase().includes(needle) || (p.aliases ?? []).some((a) => a.toLowerCase().includes(needle))))
       .sort((a, b) => a.sort - b.sort);
-  }, [products, cat, q]);
-  const recentProducts = useMemo(() => recents.map((id) => (products ?? []).find((p) => p.id === id)).filter((p): p is Product => !!p), [recents, products]);
+  }, [activeProducts, cat, q]);
+  const recentProducts = useMemo(() => recents.map((id) => activeProducts.find((p) => p.id === id)).filter((p): p is Product => !!p), [recents, activeProducts]);
   const cartText = useMemo(() => Object.fromEntries(lines.map((l) => [l.pid, qtyText(l)])), [lines]);
 
   if (!products) return <div className="grid h-dvh place-items-center text-2xl font-black">🥬 Opening counter…</div>;
@@ -101,7 +101,7 @@ export default function PosApp() {
   const addProduct = (p: Product) => {
     setLines((prev) => prev.some((l) => l.pid === p.id)
       ? prev.map((l) => (l.pid === p.id ? { ...l, qty: l.qty + 1000 } : l))
-      : [...prev, { pid: p.id, name: p.name, emoji: p.emoji, unit: p.unit, rate: p.rate, qty: 1000, variantLabel: p.variantLabel, hsn: p.hsn, gstRate: p.gstRate ?? 0 }]);
+      : [...prev, { pid: p.id, name: p.name, emoji: p.emoji, unit: p.unit, rate: p.rate, qty: 1000, variantLabel: p.variantLabel, hsn: p.hsn, gstRate: p.gstRate ?? 0, category: p.category }]);
     setSelected(p.id);
     setRecents((prev) => [p.id, ...prev.filter((id) => id !== p.id)].slice(0, 8));
     if (p.unit === 'kg' && typeof window !== 'undefined' && window.innerWidth < 768) setDrawer(true);
@@ -136,10 +136,14 @@ export default function PosApp() {
     const tax = billTax(lines);
     const d = today();
     let token = 0; let savedBill: Bill | null = null;
-    await db.transaction('rw', db.bills, db.udhar, async () => {
+    await db.transaction('rw', db.bills, db.udhar, db.products, async () => {
       const existing = await db.bills.where('day').equals(d).toArray();
       token = Math.max(100, ...existing.map((b) => b.token)) + 1;
       const id = uid(), now = Date.now();
+      for (const l of lines) {
+        const p = await db.products.get(l.pid);
+        if (p && p.stockQty != null) await db.products.update(l.pid, { stockQty: p.stockQty - l.qty, updatedAt: now, dirty: 1 });
+      }
       savedBill = {
         id, token, day: d, createdAt: now, mode, lines, subtotal, roundOff: total - subtotal, total, tendered: extra.tendered ?? null,
         customerName: extra.name || null, customerPhone: extra.phone || null, synced: 0,
@@ -148,7 +152,7 @@ export default function PosApp() {
       };
       await db.bills.add(savedBill);
       if (mode === 'udhar') {
-        await db.udhar.add({ id: uid(), billId: id, name: extra.name || 'Customer', phone: extra.phone || '', amount: total, createdAt: now, settled: 0, settledAt: null, updatedAt: now, synced: 0 });
+        await db.udhar.add({ id: uid(), billId: id, name: extra.name || 'Customer', phone: extra.phone || '', amount: total, paidAmount: 0, createdAt: now, settled: 0, settledAt: null, updatedAt: now, synced: 0 });
       }
     });
     clear(); setDrawer(false);
@@ -164,7 +168,7 @@ export default function PosApp() {
   const talk = (t: string) => { if (settings.speak) speak(t, settings.voiceLang); };
   const handleHeard = (alts: string[]): { ok: boolean; note: string } => {
     const lang = settings.voiceLang;
-    const intents = parseVoice(alts, products);
+    const intents = parseVoice(alts, activeProducts);
     if (!intents.length) { talk(say.huh(lang)); return { ok: false, note: 'Not understood — try “2 kilo onion, 500 gram tomato”' }; }
     if (intents.some((i) => i.type === 'clear')) { clear(); talk(say.cleared(lang)); return { ok: true, note: 'Cart cleared' }; }
     if (intents.some((i) => i.type === 'hold')) { hold(); return { ok: true, note: 'Cart held' }; }
@@ -172,11 +176,11 @@ export default function PosApp() {
     const notes: string[] = [], spoken: string[] = [];
     for (const it of intents) {
       if (it.type === 'add') {
-        const p = products.find((x) => x.id === it.pid);
+        const p = activeProducts.find((x) => x.id === it.pid);
         if (!p) continue;
         next = next.some((l) => l.pid === p.id)
           ? next.map((l) => (l.pid === p.id ? { ...l, qty: l.qty + it.qty } : l))
-          : [...next, { pid: p.id, name: p.name, emoji: p.emoji, unit: p.unit, rate: p.rate, qty: it.qty, variantLabel: p.variantLabel, hsn: p.hsn, gstRate: p.gstRate ?? 0 }];
+          : [...next, { pid: p.id, name: p.name, emoji: p.emoji, unit: p.unit, rate: p.rate, qty: it.qty, variantLabel: p.variantLabel, hsn: p.hsn, gstRate: p.gstRate ?? 0, category: p.category }];
         notes.push(`+ ${p.name} ${qtyText({ unit: p.unit, qty: it.qty })}`);
         spoken.push(say.item(lang, p.name, p.unit, it.qty, lineTotal({ rate: p.rate, qty: it.qty })));
         setSelected(p.id);
@@ -202,16 +206,16 @@ export default function PosApp() {
 
   return (
     <>
-    <div className="flex h-dvh flex-col bg-white print:hidden">
-      <header className="flex shrink-0 items-center gap-2 border-b-4 border-slate-900 bg-white px-3 py-2 short:py-1">
+    <div className="flex h-full min-h-0 flex-col bg-slate-50 print:hidden">
+      <header className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 py-2 shadow-sm short:py-1">
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xl font-black leading-tight">🥬 {settings.shopName}</div>
-          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-black ${badge.c}`}>{badge.i}{badge.t}</span>
+          <div className="truncate text-xl font-extrabold leading-tight tracking-tight">🥬 {settings.shopName}</div>
+          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold ${badge.c}`}>{badge.i}{badge.t}</span>
         </div>
-        <button onClick={() => setEditMode(!editMode)} className={`flex min-h-[52px] items-center gap-1.5 short:min-h-[44px] rounded-xl px-3 font-black ${editMode ? 'bg-amber-400 text-black ring-4 ring-amber-600' : 'bg-slate-200'}`}>
+        <button onClick={() => setEditMode(!editMode)} className={`flex min-h-[52px] items-center gap-1.5 short:min-h-[44px] rounded-xl px-3 font-bold ${editMode ? 'bg-amber-400 text-black ring-2 ring-amber-600' : 'bg-slate-100 ring-1 ring-slate-300'}`}>
           <Pencil size={18} /><span className="hidden sm:inline">{editMode ? 'Done Editing' : "Edit Today's Rates"}</span><span className="sm:hidden">{editMode ? 'Done' : 'Rates'}</span>
         </button>
-        <button onClick={() => setSummary(true)} aria-label="Summary" className="flex min-h-[52px] items-center gap-1.5 short:min-h-[44px] rounded-xl bg-slate-900 px-3 font-black text-white"><BarChart3 size={18} /><span className="hidden sm:inline" aria-hidden="true">Summary</span></button>
+        <Link href="/dashboard" aria-label="Summary" className="flex min-h-[52px] items-center gap-1.5 short:min-h-[44px] rounded-xl bg-ink px-3 font-bold text-white shadow-sm"><BarChart3 size={18} /><span className="hidden sm:inline" aria-hidden="true">Summary</span></Link>
       </header>
       {editMode && <div className="shrink-0 bg-amber-300 px-3 py-1 text-center text-sm font-black">EDIT RATES MODE — type the new ₹ rate on any tile, then tap Done Editing</div>}
       {toast && <div role="status" aria-live="polite" className="fixed left-1/2 top-16 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-2xl bg-green-700 px-5 py-3 text-center text-lg font-black text-white shadow-xl"><span>{toast}</span>{lastBill && <button onClick={() => printBill(lastBill)} className="min-h-[44px] shrink-0 rounded-xl bg-white px-3 text-sm font-black text-green-800">Print bill</button>}</div>}
@@ -248,7 +252,6 @@ export default function PosApp() {
           held={held} onHold={hold} onResume={resume} nextToken={nextToken} settings={settings} onCheckout={checkout} checkoutBusy={checkoutBusy} open={drawer} setOpen={setDrawer}
           onSpeakTotal={() => speak(say.total(settings.voiceLang, roundTotal(sumLines(lines), settings.rounding)), settings.voiceLang)} />
       </div>
-      <SummaryDrawer open={summary} onClose={() => setSummary(false)} bills={bills} day={day} settings={settings} onSettings={saveSettings} onPrintBill={printBill} />
     </div>
     <BillPrint bill={lastBill} settings={settings} />
     </>

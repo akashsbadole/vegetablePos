@@ -82,6 +82,7 @@ describe('catalog', () => {
 
 const products: Product[] = CATALOG.slice(0, 40).map((c, i) => ({
   id: c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
+  sku: c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').toUpperCase(),
   name: c.name, emoji: c.emoji, category: c.category, unit: c.unit, rate: c.rate,
   sort: i, updatedAt: 0, dirty: 0, variantLabel: c.variantLabel, aliases: c.aliases, gstRate: c.gstRate,
 }));
