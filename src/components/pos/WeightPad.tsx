@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { Delete, X } from 'lucide-react';
-import { type Line, lineTotal, money, qtyText } from '@/lib/pos';
+import { type Line, amountToQty, lineTotal, money, qtyText } from '@/lib/pos';
 
 const KG_CHIPS = [{ l: '100g', q: 100 }, { l: '250g', q: 250 }, { l: '500g', q: 500 }, { l: '750g', q: 750 }, { l: '1 kg', q: 1000 }, { l: '2 kg', q: 2000 }, { l: '5 kg', q: 5000 }];
 const UNIT_CHIPS = [{ l: '½', q: 500 }, { l: '1', q: 1000 }, { l: '2', q: 2000 }, { l: '3', q: 3000 }, { l: '5', q: 5000 }, { l: '10', q: 10000 }];
@@ -19,17 +19,19 @@ export default function WeightPad({ line, onQty, onClose }: { line: Line; onQty:
   const toQty = (s: string): number => {
     const v = parseFloat(s);
     if (!(v > 0)) return 0;
-    if (mode === 'amount') return line.rate > 0 ? Math.round((v * 100 * 1000) / line.rate) : 0;
-    return isKg && gUnit === 'g' ? Math.round(v) : Math.round(v * 1000);
+    if (mode === 'amount') return amountToQty(Math.round(v * 100), line.rate);
+    const q = isKg && gUnit === 'g' ? Math.round(v) : Math.round(v * 1000);
+    return Math.min(q, 100000);
   };
   const press = (k: string) => {
     let n = buf;
     if (k === '⌫') n = buf.slice(0, -1);
-    else if (k === '.') { if (buf.includes('.')) return; n = (buf || '0') + '.'; }
+    else if (k === '.') { if (buf.includes('.') || (isKg && gUnit === 'g')) return; n = (buf || '0') + '.'; }
     else { if (buf.length >= 7) return; n = buf === '0' ? k : buf + k; }
     setBuf(n);
     const q = toQty(n);
     if (q > 0) onQty(q);
+    // Empty buffer intentionally keeps the last valid qty on the line; the readout below shows the real qty/total, never the typed buffer as money.
   };
   const suffix = mode === 'amount' ? '' : isKg ? gUnit : line.unit;
   const seg = (on: boolean) => `min-h-[48px] flex-1 rounded-xl text-base font-extrabold ${on ? 'bg-slate-900 text-white' : 'bg-slate-200 text-slate-800'}`;

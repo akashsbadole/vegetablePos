@@ -1,4 +1,4 @@
-import type { Product, Unit, VoiceLang } from './pos';
+import { amountToQty, type Product, type Unit, type VoiceLang } from './pos';
 
 export type Intent =
   | { type: 'add'; pid: string; qty: number }
@@ -39,7 +39,7 @@ const ALIASES: Record<string, string[]> = {
   cucumber: ['cucumber', 'kheera', 'kakdi', 'kakri', 'खीरा', 'खीरे', 'काकडी', 'ककड़ी'],
 };
 const ALIAS_N: Record<string, string[]> = Object.fromEntries(Object.entries(ALIASES).map(([k, v]) => [k, v.map(norm)]));
-const aliasesOf = (p: Product): string[] => [norm(p.name.replace(/[()]/g, ' ')), ...(ALIAS_N[p.id] ?? [])];
+const aliasesOf = (p: Product): string[] => [norm(p.name.replace(/[()]/g, ' ')), norm(p.variantLabel ?? ''), ...(ALIAS_N[p.id] ?? []), ...(p.aliases ?? []).map(norm)].filter(Boolean);
 
 const NUM = new Map<string, number>(Object.entries({
   one: 1, ek: 1, एक: 1, two: 2, do: 2, दो: 2, दोन: 2, three: 3, teen: 3, तीन: 3, four: 4, char: 4, chaar: 4, चार: 4,
@@ -68,7 +68,7 @@ function quantity(toks: string[], p: Product): number {
     const v = parseFloat(m[2]);
     if (!(v > 0)) continue;
     const u = m[3] || toks[i + 1] || '';
-    if (m[1] || RS.has(u) || RS.has(toks[i - 1] ?? '')) return p.rate > 0 ? clamp(Math.round((v * 100 * 1000) / p.rate)) : 1000;
+    if (m[1] || RS.has(u) || RS.has(toks[i - 1] ?? '')) return p.rate > 0 ? clamp(amountToQty(Math.round(v * 100), p.rate)) : 1000;
     if (p.unit === 'kg') return clamp(G.has(u) ? Math.round(v) : KG.has(u) ? Math.round(v * 1000) : v >= 50 ? Math.round(v) : Math.round(v * 1000));
     return G.has(u) ? 1000 : clamp(Math.round(v * 1000));
   }

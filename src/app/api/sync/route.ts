@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { Pool } from 'pg';
-import type { Bill, Product, Udhar } from '@/lib/pos';
+import type { Bill, Line, Product, Udhar } from '@/lib/pos';
+
+/** Server-side recomputation (kept local so this route never pulls Dexie/IndexedDB code into Node). */
+const srvLineTotal = (l: Line): number => Math.round((l.rate * l.qty) / 1000);
+const srvTax = (lines: Line[]): number => lines.reduce((s, l) => { const r = l.gstRate ?? 0; return s + (r > 0 ? Math.round((srvLineTotal(l) * r) / (100 + r)) : 0); }, 0);
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,7 +23,18 @@ CREATE INDEX IF NOT EXISTS pos_bills_day_idx ON pos_bills (day);
 CREATE TABLE IF NOT EXISTS pos_udhar (
   id text PRIMARY KEY, bill_id text NOT NULL, name text NOT NULL, phone text NOT NULL, amount integer NOT NULL,
   created_at timestamptz NOT NULL, settled boolean NOT NULL DEFAULT false, settled_at timestamptz, updated_at timestamptz NOT NULL
-);`;
+);
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS variant_label text;
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS pack_qty integer;
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS hsn text;
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS gst_rate numeric NOT NULL DEFAULT 0;
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS aliases jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS tax_total integer NOT NULL DEFAULT 0;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS cgst integer NOT NULL DEFAULT 0;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS sgst integer NOT NULL DEFAULT 0;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS igst integer NOT NULL DEFAULT 0;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS shop_name text;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS gstin text;`;
 
 const g = globalThis as unknown as { vposPool?: Pool; vposReady?: Promise<unknown> };
 
@@ -39,6 +54,13 @@ export async function POST(req: Request) {
   const products = Array.isArray(body.products) ? body.products : [];
   const bills = Array.isArray(body.bills) ? body.bills : [];
   const udhar = Array.isArray(body.udhar) ? body.udhar : [];
+  // Integrity: never trust client totals. Recompute subtotal/tax; round-off is the only client-chosen part (bounded by rounding mode).
+  for (const b of bills) {
+    const expected = (b.lines ?? []).reduce((s: number, l: Line) => s + srvLineTotal(l), 0);
+    if (expected !== b.subtotal || b.roundOff !== b.total - b.subtotal || Math.abs(b.roundOff) > 50) {
+      return NextResponse.json({ error: `Bill ${b.id} totals do not reconcile` }, { status: 400 });
+    }
+  }
   try {
     const pool = await getPool();
     if (!pool) return NextResponse.json({ error: 'DATABASE_URL not configured' }, { status: 503 });
@@ -47,16 +69,20 @@ export async function POST(req: Request) {
       await client.query('BEGIN');
       for (const p of products) {
         await client.query(
-          `INSERT INTO pos_products (id,name,emoji,category,unit,rate,updated_at) VALUES ($1,$2,$3,$4,$5,$6,to_timestamp($7/1000.0))
-           ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, emoji=EXCLUDED.emoji, category=EXCLUDED.category, unit=EXCLUDED.unit, rate=EXCLUDED.rate, updated_at=EXCLUDED.updated_at
+          `INSERT INTO pos_products (id,name,emoji,category,unit,rate,updated_at,variant_label,pack_qty,hsn,gst_rate,aliases) VALUES ($1,$2,$3,$4,$5,$6,to_timestamp($7/1000.0),$8,$9,$10,$11,$12::jsonb)
+           ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, emoji=EXCLUDED.emoji, category=EXCLUDED.category, unit=EXCLUDED.unit, rate=EXCLUDED.rate, updated_at=EXCLUDED.updated_at,
+             variant_label=EXCLUDED.variant_label, pack_qty=EXCLUDED.pack_qty, hsn=EXCLUDED.hsn, gst_rate=EXCLUDED.gst_rate, aliases=EXCLUDED.aliases
            WHERE pos_products.updated_at <= EXCLUDED.updated_at`,
-          [p.id, p.name, p.emoji, p.category, p.unit, p.rate, p.updatedAt]);
+          [p.id, p.name, p.emoji, p.category, p.unit, p.rate, p.updatedAt, p.variantLabel ?? null, p.packQty ?? null, p.hsn ?? null, p.gstRate ?? 0, JSON.stringify(p.aliases ?? [])]);
       }
       for (const b of bills) {
+        const taxTotal = srvTax(b.lines);
+        const cgst = Math.round(taxTotal / 2);
         await client.query(
-          `INSERT INTO pos_bills (id,token,day,created_at,mode,subtotal,round_off,total,tendered,customer_name,customer_phone,lines)
-           VALUES ($1,$2,$3,to_timestamp($4/1000.0),$5,$6,$7,$8,$9,$10,$11,$12::jsonb) ON CONFLICT (id) DO NOTHING`,
-          [b.id, b.token, b.day, b.createdAt, b.mode, b.subtotal, b.roundOff, b.total, b.tendered, b.customerName, b.customerPhone, JSON.stringify(b.lines)]);
+          `INSERT INTO pos_bills (id,token,day,created_at,mode,subtotal,round_off,total,tendered,customer_name,customer_phone,lines,tax_total,cgst,sgst,igst,shop_name,gstin)
+           VALUES ($1,$2,$3,to_timestamp($4/1000.0),$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18) ON CONFLICT (id) DO NOTHING`,
+          [b.id, b.token, b.day, b.createdAt, b.mode, b.subtotal, b.roundOff, b.total, b.tendered, b.customerName, b.customerPhone, JSON.stringify(b.lines),
+           taxTotal, b.igst ? 0 : cgst, b.igst ? 0 : taxTotal - cgst, b.igst ?? 0, b.shopName ?? null, b.gstin ?? null]);
       }
       for (const u of udhar) {
         await client.query(

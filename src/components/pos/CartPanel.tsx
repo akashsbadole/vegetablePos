@@ -12,10 +12,10 @@ interface Props {
   onQty: (pid: string, q: number) => void; onRemove: (pid: string) => void; onClear: () => void;
   held: Held[]; onHold: () => void; onResume: (h: Held) => void;
   nextToken: number; settings: Settings; onCheckout: (m: PayMode, e: Extra) => void;
-  open: boolean; setOpen: (v: boolean) => void; onSpeakTotal: () => void;
+  open: boolean; setOpen: (v: boolean) => void; onSpeakTotal: () => void; checkoutBusy?: boolean;
 }
 
-function PayPanel({ mode, total, settings, onBack, onConfirm }: { mode: PayMode; total: number; settings: Settings; onBack: () => void; onConfirm: (e: Extra) => void }) {
+function PayPanel({ mode, total, settings, busy, onBack, onConfirm }: { mode: PayMode; total: number; settings: Settings; busy?: boolean; onBack: () => void; onConfirm: (e: Extra) => void }) {
   const [tendered, setTendered] = useState<number | null>(null);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -46,7 +46,7 @@ function PayPanel({ mode, total, settings, onBack, onConfirm }: { mode: PayMode;
               {change >= 0 ? `Return ${money(change)}` : `Short ${money(-change)}`}
             </div>
           )}
-          <button className={confirmCls} disabled={change !== null && change < 0} onClick={() => onConfirm({ tendered: tendered ?? total })}><Check /> CONFIRM CASH {money(total)}</button>
+          <button className={confirmCls} disabled={busy || (change !== null && change < 0)} onClick={() => onConfirm({ tendered: tendered ?? total })}><Check /> CONFIRM CASH {money(total)}</button>
         </>
       )}
       {mode === 'upi' && (
@@ -55,14 +55,14 @@ function PayPanel({ mode, total, settings, onBack, onConfirm }: { mode: PayMode;
             {qr ? <img src={qr} alt="UPI QR" className="h-40 w-40 short:h-28 short:w-28" /> : <p className="py-4 text-center text-sm font-bold text-slate-500">{settings.upiId ? 'Generating QR…' : 'Add your UPI ID in Summary → Settings to show a QR. You can still confirm payment below.'}</p>}
             {qr && <p className="text-sm font-bold">Scan to pay {money(total)}</p>}
           </div>
-          <button className={confirmCls} onClick={() => onConfirm({})}><Check /> PAYMENT RECEIVED</button>
+          <button className={confirmCls} disabled={busy} onClick={() => onConfirm({})}><Check /> PAYMENT RECEIVED</button>
         </>
       )}
       {mode === 'udhar' && (
         <>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name *" autoFocus className="min-h-[56px] w-full rounded-xl px-3 text-lg font-bold ring-2 ring-slate-900" />
           <input value={phone} onChange={(e) => setPhone(e.target.value.replace(/[^\d+]/g, ''))} inputMode="tel" placeholder="Phone (optional)" className="mt-1.5 min-h-[56px] w-full rounded-xl px-3 text-lg font-bold ring-2 ring-slate-400" />
-          <button className={confirmCls} disabled={!name.trim()} onClick={() => onConfirm({ name: name.trim(), phone })}><Check /> SAVE UDHAR {money(total)}</button>
+          <button className={confirmCls} disabled={busy || !name.trim()} onClick={() => onConfirm({ name: name.trim(), phone })}><Check /> SAVE UDHAR {money(total)}</button>
         </>
       )}
     </div>
@@ -77,7 +77,7 @@ export default function CartPanel(p: Props) {
   useEffect(() => { if (!p.lines.length) setPay(null); }, [p.lines.length]);
 
   const payBtn = (m: PayMode, label: string, icon: React.ReactNode, cls: string) => (
-    <button disabled={!p.lines.length} onClick={() => setPay(m)} className={`flex min-h-[64px] flex-col items-center justify-center rounded-2xl text-base font-black text-white disabled:opacity-30 ${cls}`}>{icon}{label}</button>
+    <button disabled={!p.lines.length || p.checkoutBusy} onClick={() => setPay(m)} className={`flex min-h-[64px] flex-col items-center justify-center rounded-2xl text-base font-black text-white disabled:opacity-30 ${cls}`}>{icon}{label}</button>
   );
 
   return (
@@ -89,7 +89,7 @@ export default function CartPanel(p: Props) {
       <div className={`${p.open ? 'flex' : 'hidden'} min-h-0 flex-1 flex-col md:flex`}>
         <div className="flex items-center gap-2 border-b-2 border-slate-200 p-2">
           <div className="flex-1 whitespace-nowrap text-xl font-black">Order #{p.nextToken}</div>
-          <button onClick={p.onHold} disabled={!p.lines.length || p.held.length >= 2} className="flex min-h-[48px] items-center gap-1 rounded-xl bg-amber-300 px-3 font-extrabold disabled:opacity-30"><Pause size={18} /> Hold</button>
+          <button onClick={p.onHold} disabled={!p.lines.length} className="flex min-h-[48px] items-center gap-1 rounded-xl bg-amber-300 px-3 font-extrabold disabled:opacity-30"><Pause size={18} /> Hold</button>
           <button onClick={p.onClear} disabled={!p.lines.length} aria-label="Clear cart" className="grid min-h-[48px] min-w-[48px] place-items-center rounded-xl bg-red-100 text-red-700 disabled:opacity-30"><Trash2 size={20} /></button>
         </div>
         {p.held.length > 0 && (
@@ -108,7 +108,7 @@ export default function CartPanel(p: Props) {
               <button onClick={() => p.onSelect(l.pid === p.selected ? null : l.pid)} className="flex min-h-[60px] min-w-0 flex-1 items-center gap-2 px-2 text-left">
                 <span className="text-3xl">{l.emoji}</span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-lg font-extrabold leading-tight">{l.name}</span>
+                  <span className="block truncate text-lg font-extrabold leading-tight">{l.name}{l.variantLabel && <span className="text-sm text-slate-500"> · {l.variantLabel}</span>}</span>
                   <span className="block text-sm font-bold text-slate-600">{qtyText(l)} × {money(l.rate)}/{l.unit}</span>
                 </span>
                 <span className="text-2xl font-black tabular-nums">{money(lineTotal(l))}</span>
@@ -124,7 +124,7 @@ export default function CartPanel(p: Props) {
           )}
           <div className="mb-1 flex items-center justify-between"><button onClick={p.onSpeakTotal} aria-label="Speak total" className="flex min-h-[48px] items-center gap-2 rounded-xl bg-slate-100 px-3 text-lg font-black"><Volume2 size={20} /> TOTAL</button><span className="text-4xl font-black tabular-nums">{money(total)}</span></div>
           {pay ? (
-            <PayPanel mode={pay} total={total} settings={p.settings} onBack={() => setPay(null)} onConfirm={(e) => { setPay(null); p.onCheckout(pay, e); }} />
+            <PayPanel mode={pay} total={total} settings={p.settings} busy={p.checkoutBusy} onBack={() => setPay(null)} onConfirm={(e) => { setPay(null); p.onCheckout(pay, e); }} />
           ) : (
             <div className="grid grid-cols-3 gap-2">
               {payBtn('cash', 'CASH', <Banknote />, 'bg-green-600 active:bg-green-700')}

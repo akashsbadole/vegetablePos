@@ -1,0 +1,37 @@
+'use client';
+import { type Bill, type Settings, lineTotal, money, qtyText } from '@/lib/pos';
+
+/** Print-only bill (hidden on screen). 80mm thermal first; A4 falls back with the same styles. */
+export default function BillPrint({ bill, settings }: { bill: Bill | null; settings: Settings }) {
+  if (!bill) return null;
+  const gstin = bill.gstin ?? settings.gstin;
+  const shop = bill.shopName ?? settings.shopName;
+  return (
+    <div id="printable-bill" className="hidden print:block" aria-hidden="true">
+      <style>{`@page { size: 80mm auto; margin: 2mm; } @media print { body { background: #fff; } }`}</style>
+      <div className="font-mono text-[11px] leading-snug text-black">
+        <p className="text-center text-base font-bold">{shop}</p>
+        {gstin && <p className="text-center">GSTIN: {gstin}</p>}
+        <p className="text-center">Order #{bill.token} · {new Date(bill.createdAt).toLocaleString('en-IN')}</p>
+        <p>--------------------------------</p>
+        {bill.lines.map((l, i) => (
+          <p key={i}>{l.name}{l.variantLabel ? ` (${l.variantLabel})` : ''} {qtyText(l)} x {money(l.rate)}/{l.unit} <span className="float-right">{money(lineTotal(l))}</span></p>
+        ))}
+        <p>--------------------------------</p>
+        <p>Subtotal <span className="float-right">{money(bill.subtotal)}</span></p>
+        {bill.roundOff !== 0 && <p>Round-off <span className="float-right">{bill.roundOff > 0 ? '+' : '−'}{money(Math.abs(bill.roundOff))}</span></p>}
+        {(bill.taxTotal ?? 0) > 0 ? (
+          <>
+            <p>Taxable <span className="float-right">{money(bill.subtotal - (bill.taxTotal ?? 0))}</span></p>
+            {bill.igst ? <p>IGST <span className="float-right">{money(bill.igst)}</span></p> : <><p>CGST <span className="float-right">{money(bill.cgst ?? 0)}</span></p><p>SGST <span className="float-right">{money(bill.sgst ?? 0)}</span></p></>}
+          </>
+        ) : gstin ? <p className="text-center">Bill of Supply — GST exempt</p> : null}
+        <p className="text-sm font-bold">TOTAL <span className="float-right">{money(bill.total)}</span></p>
+        <p>Mode: {bill.mode.toUpperCase()}</p>
+        {bill.mode === 'cash' && bill.tendered !== null && <><p>Tendered <span className="float-right">{money(bill.tendered)}</span></p><p>Change <span className="float-right">{money(Math.max(0, bill.tendered - bill.total))}</span></p></>}
+        {bill.customerName && <p>Customer: {bill.customerName}</p>}
+        <p className="mt-2 text-center">Thank you! Visit again</p>
+      </div>
+    </div>
+  );
+}
