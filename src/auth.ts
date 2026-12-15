@@ -26,6 +26,9 @@ export const demoUsersEnabled = (): boolean => process.env.AUTH_ALLOW_DEMO_USERS
 const STAFF_ALLOWED = ['/', '/dashboard'];
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
+  // Self-hosted shop server (often LAN IP/hostname): trust the incoming Host header.
+  // Behind a public reverse proxy, set AUTH_URL to your canonical URL instead and remove this.
+  trustHost: true,
   pages: { signIn: '/login' },
   providers: [
     Credentials({
