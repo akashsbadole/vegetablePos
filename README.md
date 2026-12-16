@@ -134,10 +134,48 @@ src/
 Copy `.env.example` to `.env.local` and configure:
 
 ```env
-NEXTAUTH_SECRET=your-secret-key
-NEXTAUTH_URL=http://localhost:3000
-DATABASE_URL=postgresql://... (optional, for sync)
+AUTH_SECRET=long-random-secret (npx auth secret)
+AUTH_URL=http://localhost:3000        # canonical URL when behind a proxy / public HTTPS
+OWNER_EMAIL=owner@yourshop.com
+OWNER_PASSWORD=strong-password
+STAFF_EMAIL=staff@yourshop.com        # optional
+STAFF_PASSWORD=strong-password
+DATABASE_URL=postgresql://... (optional, backup sync only)
+PGSSL=false                            # true for managed Postgres needing TLS
+TRUST_PROXY=false                      # true only behind your own reverse proxy
 ```
+
+Never enable demo users (`AUTH_ALLOW_DEMO_USERS=true`) outside local dev/tests.
+
+## Self-Hosted Production Runbook (single shop)
+
+Veg POS is local-first: the counter browser's IndexedDB is the live database and billing never blocks on the network. Postgres (when `DATABASE_URL` is set) is a push-only backup. Run **one primary counter device** per shop — a second device does not live-sync (see Limitations).
+
+### Deploy
+
+```bash
+npm ci
+npm run build
+npm run start -- -p 3000 -H 0.0.0.0   # LAN: bind all interfaces, open shop devices to this host
+```
+
+- LAN-only is supported (login by LAN IP/hostname). For access beyond the LAN, put a reverse proxy with HTTPS in front, set `AUTH_URL=https://your-domain`, `TRUST_PROXY=true`, and use strong `OWNER_PASSWORD`/`AUTH_SECRET` (≥32 chars).
+- Health check: `GET /api/health` → `{ ok, syncDb }` (no data exposed).
+- Update procedure: deploy new build, bump the cache name in `public/sw.js` (`veg-pos-vN`), restart. Old tabs pick up the new build on reload.
+
+### Backups (do both)
+
+1. **In-app full backup** (primary): Counter → Settings → Data → *Export full backup (JSON)* — settings, products, bills, udhar, payments. Take one after day-close and keep copies off-device. Restore via Settings → *Import backup…* (replaces all business data on that device).
+2. **Postgres backup** (if sync enabled): schedule `pg_dump` of `DATABASE_URL` nightly and test a restore into a scratch database before trusting it.
+
+Drill before go-live: export backup → wipe the browser's site data → import → confirm Dashboard totals match.
+
+### Limitations (v1)
+
+- One primary counter device; other devices are for viewing exports, not parallel billing (tokens/sync are push-only).
+- Printing uses the browser print dialog (58/80mm thermal or A4 per Settings); no raw ESC/POS.
+- UPI QR is static payee+amount; confirm receipt on the shop's UPI app before tapping *Payment received*.
+- GST per product defaults to exempt (0%) until you classify HSN/rates on the Products page; bills are *Bill of Supply* while exempt.
 
 ## Architecture Details
 

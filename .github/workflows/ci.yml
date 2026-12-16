@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test
+      - run: npm run build
+      - name: Install Playwright chromium
+        run: npx playwright install --with-deps chromium
+      - name: E2E (desktop)
+        run: npx playwright test --project=desktop
+        env:
+          AUTH_SECRET: ci-test-secret-at-least-32-characters-long
+          AUTH_ALLOW_DEMO_USERS: "true"
+      - name: E2E (mobile + landscape + tablet)
+        run: npx playwright test --project=mobile --project=mobile-landscape --project=tablet
+        env:
+          AUTH_SECRET: ci-test-secret-at-least-32-characters-long
+          AUTH_ALLOW_DEMO_USERS: "true"

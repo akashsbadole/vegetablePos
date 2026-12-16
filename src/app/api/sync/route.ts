@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { Pool } from 'pg';
+import { auth } from '@/auth';
 import type { Bill, Line, Product, Udhar } from '@/lib/pos';
 
 /** Server-side recomputation (kept local so this route never pulls Dexie/IndexedDB code into Node). */
@@ -40,14 +41,19 @@ ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS cgst integer NOT NULL DEFAULT 0;
 ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS sgst integer NOT NULL DEFAULT 0;
 ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS igst integer NOT NULL DEFAULT 0;
 ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS shop_name text;
-ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS gstin text;`;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS gstin text;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS cashier text;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS voided boolean NOT NULL DEFAULT false;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS void_reason text;
+ALTER TABLE pos_bills ADD COLUMN IF NOT EXISTS inter_state boolean NOT NULL DEFAULT false;
+ALTER TABLE pos_udhar ADD COLUMN IF NOT EXISTS voided boolean NOT NULL DEFAULT false;`;
 
 const g = globalThis as unknown as { vposPool?: Pool; vposReady?: Promise<unknown> };
 
 async function getPool(): Promise<Pool | null> {
   if (!process.env.DATABASE_URL) return null;
   if (!g.vposPool) {
-    g.vposPool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3, ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: false } : undefined });
+    g.vposPool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3, ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: process.env.PGSSL_INSECURE !== 'true' } : undefined });
     g.vposReady = g.vposPool.query(SCHEMA);
   }
   await g.vposReady;
@@ -55,11 +61,25 @@ async function getPool(): Promise<Pool | null> {
 }
 
 export async function POST(req: Request) {
+  const session = await auth();
+  if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const text = await req.text();
+  if (text.length > 5_000_000) return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
   let body: { products?: Product[]; bills?: Bill[]; udhar?: Udhar[] };
-  try { body = await req.json(); } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }); }
+  try { body = JSON.parse(text) as typeof body; } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }); }
   const products = Array.isArray(body.products) ? body.products : [];
   const bills = Array.isArray(body.bills) ? body.bills : [];
   const udhar = Array.isArray(body.udhar) ? body.udhar : [];
+  for (const p of products) {
+    if (!p.id || !p.name || !Number.isFinite(p.rate) || p.rate < 0 || (p.stockQty != null && (!Number.isFinite(p.stockQty) || p.stockQty < -10_000_000))) {
+      return NextResponse.json({ error: `Product ${p?.id ?? '?'} is invalid` }, { status: 400 });
+    }
+  }
+  for (const u of udhar) {
+    if (!u.id || !Number.isFinite(u.amount) || u.amount < 0) {
+      return NextResponse.json({ error: `Udhar ${u?.id ?? '?'} is invalid` }, { status: 400 });
+    }
+  }
   // Integrity: never trust client totals. Recompute subtotal/tax; round-off is the only client-chosen part (bounded by rounding mode).
   for (const b of bills) {
     const expected = (b.lines ?? []).reduce((s: number, l: Line) => s + srvLineTotal(l), 0);
@@ -86,18 +106,21 @@ export async function POST(req: Request) {
         const taxTotal = srvTax(b.lines);
         const cgst = Math.round(taxTotal / 2);
         await client.query(
-          `INSERT INTO pos_bills (id,token,day,created_at,mode,subtotal,round_off,total,tendered,customer_name,customer_phone,lines,tax_total,cgst,sgst,igst,shop_name,gstin)
-           VALUES ($1,$2,$3,to_timestamp($4/1000.0),$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18) ON CONFLICT (id) DO NOTHING`,
+          `INSERT INTO pos_bills (id,token,day,created_at,mode,subtotal,round_off,total,tendered,customer_name,customer_phone,lines,tax_total,cgst,sgst,igst,shop_name,gstin,cashier,voided,void_reason,inter_state)
+           VALUES ($1,$2,$3,to_timestamp($4/1000.0),$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+           ON CONFLICT (id) DO UPDATE SET voided=EXCLUDED.voided, void_reason=EXCLUDED.void_reason
+             WHERE EXCLUDED.voided IS TRUE AND pos_bills.voided IS NOT TRUE`,
           [b.id, b.token, b.day, b.createdAt, b.mode, b.subtotal, b.roundOff, b.total, b.tendered, b.customerName, b.customerPhone, JSON.stringify(b.lines),
-           taxTotal, b.igst ? 0 : cgst, b.igst ? 0 : taxTotal - cgst, b.igst ?? 0, b.shopName ?? null, b.gstin ?? null]);
+           taxTotal, b.interState ? 0 : cgst, b.interState ? 0 : taxTotal - cgst, b.interState ? taxTotal : 0, b.shopName ?? null, b.gstin ?? null,
+           b.cashier ?? null, b.voided === 1, b.voidReason ?? null, b.interState === true]);
       }
       for (const u of udhar) {
         await client.query(
-          `INSERT INTO pos_udhar (id,bill_id,name,phone,amount,paid_amount,created_at,settled,settled_at,updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,to_timestamp($7/1000.0),$8,CASE WHEN $9::bigint IS NULL THEN NULL ELSE to_timestamp($9::bigint/1000.0) END,to_timestamp($10/1000.0))
-           ON CONFLICT (id) DO UPDATE SET amount=EXCLUDED.amount, paid_amount=EXCLUDED.paid_amount, settled=EXCLUDED.settled, settled_at=EXCLUDED.settled_at, updated_at=EXCLUDED.updated_at
+          `INSERT INTO pos_udhar (id,bill_id,name,phone,amount,paid_amount,created_at,settled,settled_at,updated_at,voided)
+           VALUES ($1,$2,$3,$4,$5,$6,to_timestamp($7/1000.0),$8,CASE WHEN $9::bigint IS NULL THEN NULL ELSE to_timestamp($9::bigint/1000.0) END,to_timestamp($10/1000.0),$11)
+           ON CONFLICT (id) DO UPDATE SET amount=EXCLUDED.amount, paid_amount=EXCLUDED.paid_amount, settled=EXCLUDED.settled, settled_at=EXCLUDED.settled_at, updated_at=EXCLUDED.updated_at, voided=EXCLUDED.voided
            WHERE pos_udhar.updated_at <= EXCLUDED.updated_at`,
-          [u.id, u.billId, u.name, u.phone, u.amount, u.paidAmount ?? (u.settled ? u.amount : 0), u.createdAt, u.settled === 1, u.settledAt, u.updatedAt]);
+          [u.id, u.billId, u.name, u.phone, u.amount, u.paidAmount ?? (u.settled ? u.amount : 0), u.createdAt, u.settled === 1, u.settledAt, u.updatedAt, u.voided === 1]);
       }
       await client.query('COMMIT');
     } catch (e) {

@@ -19,16 +19,18 @@ export interface Bill {
   customerName: string | null; customerPhone: string | null; synced: 0 | 1;
   taxTotal?: number; cgst?: number; sgst?: number; igst?: number;
   shopName?: string; gstin?: string;
+  cashier?: string; interState?: boolean;
+  voided?: 0 | 1; voidReason?: string; voidedAt?: number;
 }
-export interface Udhar { id: string; billId: string; name: string; phone: string; amount: number; paidAmount?: number; createdAt: number; settled: 0 | 1; settledAt: number | null; updatedAt: number; synced: 0 | 1 }
+export interface Udhar { id: string; billId: string; name: string; phone: string; amount: number; paidAmount?: number; createdAt: number; settled: 0 | 1; settledAt: number | null; updatedAt: number; synced: 0 | 1; voided?: 0 | 1 }
 export interface UdharPayment { id: string; udharId: string; amount: number; createdAt: number; note?: string }
-export const udharOutstanding = (u: Udhar): number => Math.max(0, u.amount - (u.paidAmount ?? 0));
+export const udharOutstanding = (u: Udhar): number => (u.voided === 1 ? 0 : Math.max(0, u.amount - (u.paidAmount ?? 0)));
 export const isLowStock = (p: Product): boolean => p.stockQty != null && p.stockQty <= 0;
 export interface Held { id: string; createdAt: number; lines: Line[] }
 export type VoiceLang = 'hi-IN' | 'mr-IN' | 'en-IN';
-export interface Settings { shopName: string; upiId: string; rounding: Rounding; voiceLang: VoiceLang; speak: boolean; gstin: string; shopState: string; autoPrint: boolean; catalogSeeded?: boolean }
+export interface Settings { shopName: string; upiId: string; rounding: Rounding; voiceLang: VoiceLang; speak: boolean; gstin: string; shopState: string; autoPrint: boolean; catalogSeeded?: boolean; interState: boolean; paperSize: '80mm' | '58mm' | 'A4' }
 
-export const DEFAULT_SETTINGS: Settings = { shopName: 'Sabzi Mandi', upiId: '', rounding: 'none', voiceLang: 'hi-IN', speak: true, gstin: '', shopState: '', autoPrint: false };
+export const DEFAULT_SETTINGS: Settings = { shopName: 'Sabzi Mandi', upiId: '', rounding: 'none', voiceLang: 'hi-IN', speak: true, gstin: '', shopState: '', autoPrint: false, interState: false, paperSize: '80mm' };
 
 export const CATEGORIES: Record<CategoryId, { label: string; badge: string; tile: string; dot: string }> = {
   leafy: { label: 'Leafy Greens', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#059669' },
@@ -146,6 +148,7 @@ export function billText(b: Bill, settings: Settings): string {
   const rows = [
     `${b.shopName ?? settings.shopName}`,
     ...(b.gstin ?? settings.gstin ? [`GSTIN: ${b.gstin ?? settings.gstin}`] : []),
+    ...(b.voided === 1 ? ['*** VOID BILL ***'] : []),
     `Order #${b.token} · ${new Date(b.createdAt).toLocaleString('en-IN')}`,
     '---',
     ...b.lines.map((l) => `${l.name}${l.variantLabel ? ` (${l.variantLabel})` : ''} ${qtyText(l)} x ${money(l.rate)}/${l.unit} = ${money(lineTotal(l))}`),
@@ -191,4 +194,70 @@ export async function recordUdharPayment(udharId: string, amountPaise: number, n
     outstanding = u.amount - paid;
   });
   return outstanding;
+}
+
+/** Void a bill: flag it (history kept), restore tracked stock, void its udhar record. Returns false if already voided/missing. */
+export async function voidBill(billId: string, reason: string): Promise<boolean> {
+  let done = false;
+  await db.transaction('rw', db.bills, db.products, db.udhar, async () => {
+    const b = await db.bills.get(billId);
+    if (!b || b.voided === 1) return;
+    const now = Date.now();
+    for (const l of b.lines) {
+      const p = await db.products.get(l.pid);
+      if (p && p.stockQty != null) await db.products.update(l.pid, { stockQty: p.stockQty + l.qty, updatedAt: now, dirty: 1 });
+    }
+    await db.bills.update(billId, { voided: 1, voidReason: reason.trim() || undefined, voidedAt: now, synced: 0 });
+    await db.udhar.filter((u) => u.billId === billId).modify({ voided: 1, synced: 0, updatedAt: now });
+    done = true;
+  });
+  return done;
+}
+
+export interface BackupFile {
+  app: 'veg-pos-backup'; version: 1; exportedAt: number;
+  settings: Settings; products: Product[]; bills: Bill[]; udhar: Udhar[]; udharPayments: UdharPayment[];
+}
+
+/** Validate an unknown parsed JSON value as a backup file. Throws with a shop-readable message. */
+export function parseBackup(input: unknown): BackupFile {
+  const data = (typeof input === 'string' ? JSON.parse(input) : input) as Partial<BackupFile> | null;
+  if (!data || typeof data !== 'object') throw new Error('Not a Veg POS backup file.');
+  if (data.app !== 'veg-pos-backup') throw new Error('This file is not a Veg POS backup.');
+  if (data.version !== 1) throw new Error(`Unsupported backup version: ${String(data.version)}`);
+  for (const key of ['products', 'bills', 'udhar', 'udharPayments'] as const) {
+    if (!Array.isArray(data[key])) throw new Error(`Backup is missing its ${key} list.`);
+  }
+  if (!data.settings || typeof data.settings !== 'object') throw new Error('Backup is missing shop settings.');
+  return {
+    app: 'veg-pos-backup', version: 1, exportedAt: typeof data.exportedAt === 'number' ? data.exportedAt : 0,
+    settings: { ...DEFAULT_SETTINGS, ...(data.settings as Settings) },
+    products: data.products as Product[], bills: data.bills as Bill[],
+    udhar: data.udhar as Udhar[], udharPayments: data.udharPayments as UdharPayment[],
+  };
+}
+
+export async function exportBackup(): Promise<BackupFile> {
+  const row = await db.settings.get('app');
+  const [products, bills, udhar, udharPayments] = await Promise.all([
+    db.products.toArray(), db.bills.toArray(), db.udhar.toArray(), db.udharPayments.toArray(),
+  ]);
+  return {
+    app: 'veg-pos-backup', version: 1, exportedAt: Date.now(),
+    settings: { ...DEFAULT_SETTINGS, ...(row?.value ?? {}) },
+    products, bills, udhar, udharPayments,
+  };
+}
+
+/** Replace all business tables with a validated backup in one transaction. Held carts + counter cart are untouched. */
+export async function importBackup(data: BackupFile): Promise<{ products: number; bills: number; udhar: number; udharPayments: number }> {
+  await db.transaction('rw', db.products, db.bills, db.udhar, db.udharPayments, db.settings, async () => {
+    await db.products.clear(); await db.bills.clear(); await db.udhar.clear(); await db.udharPayments.clear();
+    if (data.products.length) await db.products.bulkPut(data.products);
+    if (data.bills.length) await db.bills.bulkPut(data.bills);
+    if (data.udhar.length) await db.udhar.bulkPut(data.udhar);
+    if (data.udharPayments.length) await db.udharPayments.bulkPut(data.udharPayments);
+    await db.settings.put({ key: 'app', value: { ...DEFAULT_SETTINGS, ...data.settings } });
+  });
+  return { products: data.products.length, bills: data.bills.length, udhar: data.udhar.length, udharPayments: data.udharPayments.length };
 }

@@ -5,7 +5,8 @@ export interface ModeSplit { mode: PayMode; bills: number; amount: number }
 export interface ProductSale { pid: string; name: string; emoji: string; unit: Bill['lines'][number]['unit']; qty: number; revenue: number }
 export interface CategorySale { category: CategoryId | 'other'; revenue: number }
 
-export const inRange = (bills: Bill[], from: string, to: string): Bill[] => bills.filter((b) => b.day >= from && b.day <= to);
+/** Voided bills stay in history/exports but never count as sales. */
+export const inRange = (bills: Bill[], from: string, to: string): Bill[] => bills.filter((b) => !b.voided && b.day >= from && b.day <= to);
 
 export function salesByDay(bills: Bill[], from: string, to: string): DaySales[] {
   const map = new Map<string, DaySales>();

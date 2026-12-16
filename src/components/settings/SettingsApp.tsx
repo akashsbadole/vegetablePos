@@ -1,9 +1,9 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import Link from 'next/link';
 import {
-  DEFAULT_SETTINGS, type Rounding, type Settings, type VoiceLang, db, reseedMissing, seedProducts,
+  DEFAULT_SETTINGS, type BackupFile, type Rounding, type Settings, type VoiceLang, db, exportBackup, importBackup, parseBackup, reseedMissing, seedProducts,
 } from '@/lib/pos';
 import { Badge, Button, Card, Field, Input } from '@/components/ui/primitives';
 
@@ -12,6 +12,9 @@ export default function SettingsApp() {
   const [form, setForm] = useState<Settings>(DEFAULT_SETTINGS);
   const [loaded, setLoaded] = useState(false);
   const [toast, setToast] = useState('');
+  const [backupPlan, setBackupPlan] = useState<BackupFile | null>(null);
+  const [backupError, setBackupError] = useState('');
+  const backupRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { seedProducts(); }, []);
   useEffect(() => {
@@ -24,6 +27,36 @@ export default function SettingsApp() {
     setForm(next);
     await db.settings.put({ key: 'app', value: next });
     setToast(msg);
+  };
+
+  const doExportBackup = async () => {
+    const data = await exportBackup();
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `veg-pos-backup-${new Date(data.exportedAt).toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    setToast('Backup downloaded — keep it somewhere safe (pen-drive / cloud).');
+  };
+
+  const onBackupFile = async (f: File | undefined) => {
+    if (!f) return;
+    setBackupError('');
+    try {
+      setBackupPlan(parseBackup(await f.text()));
+    } catch (e) {
+      setBackupPlan(null);
+      setBackupError(e instanceof SyntaxError ? 'That file is not valid JSON.' : e instanceof Error ? e.message : 'Could not read that backup file.');
+    }
+    if (backupRef.current) backupRef.current.value = '';
+  };
+
+  const confirmImport = async () => {
+    if (!backupPlan) return;
+    const counts = await importBackup(backupPlan);
+    setBackupPlan(null);
+    setToast(`Backup restored: ${counts.products} products · ${counts.bills} bills · ${counts.udhar} udhar · ${counts.udharPayments} payments.`);
   };
 
   const selectCls = 'min-h-[44px] w-full rounded-lg px-2 font-semibold ring-1 ring-slate-300 outline-none focus:ring-2 focus:ring-brand-600';
@@ -60,6 +93,21 @@ export default function SettingsApp() {
           <button onClick={() => void save({ autoPrint: !form.autoPrint }, 'Printing preference saved')} aria-pressed={form.autoPrint} className={`mt-3 flex min-h-[52px] w-full items-center justify-between rounded-lg px-3 font-bold ring-1 ring-slate-300 ${form.autoPrint ? 'bg-ink text-white' : 'bg-white'}`}>
             <span>Auto-print bill after checkout</span><Badge tone={form.autoPrint ? 'green' : 'slate'}>{form.autoPrint ? 'ON' : 'OFF'}</Badge>
           </button>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <Field label="Printer paper">
+              <select value={form.paperSize ?? '80mm'} onChange={(e) => void save({ paperSize: e.target.value as Settings['paperSize'] }, 'Paper size saved')} className={selectCls}>
+                <option value="80mm">80mm thermal</option>
+                <option value="58mm">58mm thermal</option>
+                <option value="A4">A4</option>
+              </select>
+            </Field>
+            <div className="flex items-end">
+              <button onClick={() => void save({ interState: !form.interState }, 'GST mode saved')} aria-pressed={!!form.interState} className={`flex min-h-[44px] w-full items-center justify-between rounded-lg px-3 font-bold ring-1 ring-slate-300 ${form.interState ? 'bg-ink text-white' : 'bg-white'}`}>
+                <span>Inter-state billing (IGST)</span><Badge tone={form.interState ? 'green' : 'slate'}>{form.interState ? 'ON' : 'OFF'}</Badge>
+              </button>
+            </div>
+          </div>
+          <p className="mt-2 text-sm font-medium text-slate-500">IGST applies when the buyer is in a different state than the shop. Leave OFF for normal within-state sales (CGST+SGST).</p>
         </Card>
 
         <Card>
@@ -87,7 +135,25 @@ export default function SettingsApp() {
             <Link href="/products" className="inline-flex min-h-[44px] items-center rounded-lg bg-white px-4 font-bold ring-1 ring-slate-300 hover:bg-slate-50">Import / export products</Link>
             <Button variant="secondary" onClick={() => void reseedMissing().then((n) => setToast(n ? `Reseeded ${n} sample product(s)` : 'Sample catalog already complete'))}>Reseed sample catalog (missing only)</Button>
           </div>
-          <p className="mt-2 text-sm font-medium text-slate-500">Everything works offline on this device; Postgres sync (if configured) is backup only and never blocks billing.</p>
+          <p className="mt-2 text-sm font-medium text-slate-500">Everything works offline on this device; Postgres sync (if configured) is backup only and never blocks billing. This counter holds the live data — take a full backup regularly and after day-close; a browser-data wipe without one loses unsynced bills.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={() => void doExportBackup()}>Export full backup (JSON)</Button>
+            <Button variant="secondary" onClick={() => backupRef.current?.click()}>Import backup…</Button>
+            <input ref={backupRef} type="file" accept="application/json,.json" className="hidden" aria-label="Import backup file" onChange={(e) => void onBackupFile(e.target.files?.[0])} />
+          </div>
+          {backupError && <p role="alert" className="mt-2 rounded-lg bg-rose-50 px-3 py-2 font-bold text-rose-700 ring-1 ring-rose-200">{backupError}</p>}
+          {backupPlan && (
+            <div className="mt-2 rounded-lg bg-slate-50 p-3 ring-1 ring-slate-200">
+              <p className="font-semibold text-slate-700">
+                Backup from {backupPlan.exportedAt ? new Date(backupPlan.exportedAt).toLocaleString('en-IN') : 'unknown date'} — {backupPlan.products.length} products · {backupPlan.bills.length} bills · {backupPlan.udhar.length} udhar · {backupPlan.udharPayments.length} payments.
+              </p>
+              <p className="mt-1 text-sm font-semibold text-red-700">Restoring replaces ALL current products, bills, udhar and settings on this device with the backup.</p>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <Button variant="secondary" onClick={() => setBackupPlan(null)}>Cancel</Button>
+                <Button onClick={() => void confirmImport()}>Confirm restore</Button>
+              </div>
+            </div>
+          )}
         </Card>
       </div>
     </main>

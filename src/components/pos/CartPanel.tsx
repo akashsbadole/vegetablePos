@@ -96,7 +96,7 @@ export default function CartPanel(p: Props) {
 
   useEffect(() => {
     if (!lines.length) { setPay(null); setCustomerName(''); setPaidRupees(''); setCalcBuffer(''); setCalcDisplay('0'); }
-  }, [lines.length]);
+  }, [lines.length, setCustomerName, setPaidRupees]);
 
   const calcEval = (): number | null => {
     if (!calcBuffer) return null;
@@ -150,7 +150,7 @@ export default function CartPanel(p: Props) {
 
   return (
     <aside className={`fixed inset-x-0 bottom-0 z-30 flex flex-col border-t border-outline-variant bg-surface-container-lowest shadow-card md:static md:z-auto md:w-[372px] md:min-w-[340px] md:max-w-[440px] md:flex-none md:rounded-lg md:border ${drawerOpen ? 'max-md:h-[90dvh]' : ''}`}>
-      <button onClick={() => setDrawerOpen(!drawerOpen)} className="flex min-h-[56px] w-full items-center justify-between bg-inverse-surface px-4 text-inverse-on-surface md:hidden">
+      <button onClick={() => setDrawerOpen(!drawerOpen)} aria-label={drawerOpen ? 'Close cart' : `Open cart, ${lines.length} item${lines.length === 1 ? '' : 's'}, total ${money(total)}`} aria-expanded={drawerOpen} className="flex min-h-[56px] w-full items-center justify-between bg-inverse-surface px-4 text-inverse-on-surface md:hidden">
         <span className="flex items-center gap-2 text-base font-bold"><ShoppingBasket aria-hidden="true" /> {lines.length} item{lines.length === 1 ? '' : 's'}{p.held.length > 0 && <span className="rounded-full bg-hold-container px-2 py-0.5 text-xs font-bold text-on-hold-container">Held {p.held.length} ⏸</span>}</span>
         <span className="flex items-center gap-2 font-headline text-xl font-bold tabular-nums">{money(total)} {drawerOpen ? <ChevronDown aria-hidden="true" /> : <ChevronUp aria-hidden="true" />}</span>
       </button>
@@ -165,7 +165,7 @@ export default function CartPanel(p: Props) {
             <button onClick={clearCart} disabled={!lines.length} aria-label="Clear cart" className="flex min-h-[36px] items-center gap-1 rounded bg-error-container px-2.5 text-[13px] font-headline font-semibold text-on-error-container transition hover:opacity-90 disabled:opacity-40"><X size={16} aria-hidden="true" /> Cancel</button>
           </div>
         </div>
-        <div className="flex items-center gap-2 border-b border-outline-variant bg-surface-container-low px-3 py-1.5">
+        <div className="flex items-center gap-2 border-b border-outline-variant bg-surface-container-low px-3 py-1.5 short:hidden">
           <User size={17} className="shrink-0 text-on-surface-variant" aria-hidden="true" />
           <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} aria-label="Customer name for bill" placeholder="Customer for bill / Udhar…" className="min-h-[36px] min-w-0 flex-1 bg-transparent text-sm font-medium outline-none placeholder:text-on-surface-variant" />
           {p.held.length > 0 && <span className="shrink-0 rounded bg-hold-container px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-on-hold-container">Held: {p.held.length}</span>}
@@ -210,7 +210,7 @@ export default function CartPanel(p: Props) {
         <div className="order-scroll mt-auto max-h-[62dvh] shrink-0 space-y-2 overflow-y-auto border-t border-outline-variant bg-surface-container-low p-3">
           {!pay && (
             <>
-              <div className="space-y-1.5 rounded-md border border-outline-variant bg-surface-container-lowest p-2">
+              <div className="space-y-1.5 rounded-md border border-outline-variant bg-surface-container-lowest p-2 short:hidden">
                 <div className="flex items-center justify-between gap-2">
                   <label htmlFor="paid-amount" className="text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">Paid (₹)</label>
                   <div className="flex items-center gap-1">

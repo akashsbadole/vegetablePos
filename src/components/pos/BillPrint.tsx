@@ -6,12 +6,15 @@ export default function BillPrint({ bill, settings }: { bill: Bill | null; setti
   if (!bill) return null;
   const gstin = bill.gstin ?? settings.gstin;
   const shop = bill.shopName ?? settings.shopName;
+  const paper = settings.paperSize ?? '80mm';
+  const pageSize = paper === 'A4' ? 'A4 auto' : `${paper} auto`;
   return (
     <div id="printable-bill" className="hidden print:block" aria-hidden="true">
-      <style>{`@page { size: 80mm auto; margin: 2mm; } @media print { body { background: #fff; } }`}</style>
-      <div className="font-mono text-[11px] leading-snug text-black">
+      <style>{`@page { size: ${pageSize}; margin: 2mm; } @media print { body { background: #fff; } }`}</style>
+      <div className={`font-mono text-[11px] leading-snug text-black ${paper === 'A4' ? 'mx-auto max-w-[170mm] text-[12px]' : ''}`}>
         <p className="text-center text-base font-bold">{shop}</p>
         {gstin && <p className="text-center">GSTIN: {gstin}</p>}
+        {bill.voided === 1 && <p className="text-center text-base font-bold">*** VOID BILL ***</p>}
         <p className="text-center">Order #{bill.token} · {new Date(bill.createdAt).toLocaleString('en-IN')}</p>
         <p>--------------------------------</p>
         {bill.lines.map((l, i) => (

@@ -57,6 +57,7 @@ npm run test:e2e     # E2E tests (Playwright)
 |---------|---------|---------|
 | `dexie` | IndexedDB wrapper for offline storage | ^4.0.8 |
 | `dexie-react-hooks` | React hooks for Dexie | ^1.1.7 |
+| `zustand` | Counter state store (`src/lib/store.ts`: cart lines, selection, search/category, drawer, toast, recents, customer/paid) | ^5.1.0 |
 | `next-auth` | Authentication (credentials provider) | ^5.0.0-beta.32 |
 | `lucide-react` | Icons | ^0.468.0 |
 | `qrcode` | QR code generation for bills | ^1.5.4 |
@@ -251,10 +252,12 @@ Web Speech API integration for voice item entry.
 | File | Purpose |
 |------|---------|
 | `src/lib/pos.ts` | Core types, DB, billing logic |
+| `src/lib/store.ts` | Zustand counter store (usePosStore); cart/recents persist to localStorage `vpos.cart`/`vpos.recent` |
 | `src/lib/catalog.ts` | Product seed data |
 | `src/lib/csv.ts` | CSV import/export |
 | `src/lib/report.ts` | Analytics |
-| `src/lib/sync.ts` | Backend sync |
+| `src/lib/sync.ts` | Backend sync (push-only PG backup; `/api/health` for liveness) |
+| `src/lib/ratelimit.ts` | In-process login throttle (single self-hosted process) |
 | `src/lib/voice.ts` | Voice recognition/TTS |
 | `src/components/pos/PosApp.tsx` | Main POS interface |
 | `src/components/dashboard/DashboardApp.tsx` | Dashboard |

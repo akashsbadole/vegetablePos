@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { useSession } from 'next-auth/react';
 import Link from 'next/link';
 import { BarChart3, Pencil, Plus, RefreshCw, Search, Wifi, WifiOff } from 'lucide-react';
 import {
@@ -16,6 +17,7 @@ import CartPanel from './CartPanel';
 import BillPrint from './BillPrint';
 
 export default function PosApp() {
+  const { data: session } = useSession();
   const [day, setDay] = useState(today);
   const lines = usePosStore((s) => s.lines);
   const selected = usePosStore((s) => s.selected);
@@ -71,9 +73,9 @@ export default function PosApp() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [setDrawer]);
   useEffect(() => { const t = setInterval(() => setDay(today()), 30000); return () => clearInterval(t); }, []);
-  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 3500); return () => clearTimeout(t); }, [toast]);
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 3500); return () => clearTimeout(t); }, [toast, setToast]);
   useEffect(() => {
     setOnline(navigator.onLine);
     const on = () => { setOnline(true); runSync(); }, off = () => setOnline(false);
@@ -83,11 +85,8 @@ export default function PosApp() {
   }, [runSync]);
   useEffect(() => {
     if (!('serviceWorker' in navigator) || process.env.NODE_ENV !== 'production') return;
-    navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(async () => {
-      const c = await caches.open('veg-pos-v1');
-      const urls = performance.getEntriesByType('resource').map((r) => r.name).filter((u) => u.startsWith(location.origin) && !u.includes('/api/'));
-      await Promise.allSettled(urls.map((u) => c.add(u)));
-    }).catch(() => undefined);
+    // SW fetch handler runtime-caches GETs; cache name lives only in public/sw.js.
+    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
   }, []);
 
   const list = useMemo(() => {
@@ -134,9 +133,16 @@ export default function PosApp() {
     if (!lines.length || checkoutBusyRef.current) return;
     checkoutBusyRef.current = true; setCheckoutBusy(true);
     try {
+    // Fat-finger guard: confirm before tracked stock goes negative (offline billing still wins on confirm).
+    const negative: string[] = [];
+    for (const l of lines) {
+      const p = await db.products.get(l.pid);
+      if (p && p.stockQty != null && p.stockQty - l.qty < 0) negative.push(`${p.name} (stock ${qtyText({ unit: p.unit, qty: Math.max(0, p.stockQty) })})`);
+    }
+    if (negative.length && !window.confirm(`Selling more than tracked stock:\n${negative.join('\n')}\n\nContinue anyway?`)) return;
     const subtotal = sumLines(lines);
     const total = roundTotal(subtotal, settings.rounding);
-    const tax = billTax(lines);
+    const tax = billTax(lines, settings.interState);
     const d = today();
     let token = 0; let savedBill: Bill | null = null;
     await db.transaction('rw', db.bills, db.udhar, db.products, async () => {
@@ -152,6 +158,8 @@ export default function PosApp() {
         customerName: extra.name || null, customerPhone: extra.phone || null, synced: 0,
         taxTotal: tax.taxTotal, cgst: tax.cgst, sgst: tax.sgst, igst: tax.igst,
         shopName: settings.shopName, gstin: settings.gstin || undefined,
+        cashier: session?.user?.email ?? session?.user?.name ?? undefined,
+        interState: settings.interState || undefined,
       };
       await db.bills.add(savedBill);
       if (mode === 'udhar') {
@@ -204,6 +212,7 @@ export default function PosApp() {
   const badge = !online ? { t: 'Offline · Saved on device', c: 'bg-hold-container text-on-hold-container', i: <WifiOff size={13} /> }
     : sync === 'syncing' ? { t: 'Online · Syncing…', c: 'bg-upi-container text-on-upi-container', i: <RefreshCw size={13} className="animate-spin" /> }
     : sync === 'nodb' ? { t: 'Online · Ready (local only)', c: 'bg-secondary-container text-on-secondary-container', i: <Wifi size={13} /> }
+    : sync === 'auth' ? { t: 'Session expired · Sign in again', c: 'bg-hold-container text-on-hold-container', i: <WifiOff size={13} /> }
     : sync === 'error' ? { t: `Online · Sync retry${pending ? ` (${pending})` : ''}`, c: 'bg-hold-container text-on-hold-container', i: <Wifi size={13} /> }
     : { t: pending ? `Online · ${pending} pending` : 'Online · Ready', c: 'bg-secondary-container text-on-secondary-container', i: <Wifi size={13} /> };
 
@@ -212,7 +221,7 @@ export default function PosApp() {
     <div className="flex h-full min-h-0 flex-col bg-surface print:hidden">
       <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 pt-2">
         <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${badge.c}`}>{badge.i}{badge.t}</span>
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-on-surface-variant">{settings.shopName}</span>
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-on-surface-variant short:hidden">{settings.shopName}</span>
         <button onClick={() => setEditMode(!editMode)} aria-pressed={editMode} className={`flex min-h-[40px] items-center gap-1.5 rounded px-3 text-sm font-semibold transition ${editMode ? 'bg-hold-container text-on-hold-container ring-1 ring-on-hold-container/40' : 'border border-outline-variant bg-surface-container-lowest text-on-surface hover:bg-surface-container'}`}>
           <Pencil size={16} aria-hidden="true" /><span>{editMode ? 'Done Editing' : 'Edit Rates'}</span>
         </button>
@@ -221,7 +230,7 @@ export default function PosApp() {
       {editMode && <div className="mt-2 shrink-0 bg-hold-container px-3 py-1 text-center text-sm font-bold text-on-hold-container">EDIT RATES MODE — type the new ₹ rate on any tile, then tap Done Editing</div>}
       {toast && <div role="status" aria-live="polite" className="fixed left-1/2 top-16 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-lg bg-secondary-container px-4 py-2 text-center text-base font-bold text-on-secondary-container shadow-lg ring-1 ring-outline-variant"><span>{toast}</span>{lastBill && <button onClick={() => printBill(lastBill)} className="min-h-[40px] shrink-0 rounded bg-primary px-3 text-sm font-bold text-on-primary">Print bill</button>}</div>}
       <div className="flex min-h-0 flex-1 gap-3 p-3">
-        <main className="flex min-w-0 flex-1 flex-col gap-2">
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
           <div className="shrink-0 space-y-2">
             <VoiceBar lang={settings.voiceLang} speakOn={settings.speak} onLang={(l) => saveSettings({ voiceLang: l })} onSpeakToggle={() => saveSettings({ speak: !settings.speak })} onHeard={handleHeard}>
             <label className="flex min-w-0 flex-1 items-center gap-2 rounded border border-outline-variant bg-surface-container-lowest px-3 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary">
@@ -230,7 +239,7 @@ export default function PosApp() {
               <span className="hidden shrink-0 rounded bg-surface-container px-1.5 py-0.5 font-mono text-[11px] text-on-surface-variant sm:inline" aria-hidden="true">/</span>
             </label>
             </VoiceBar>
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Produce categories">
+            <div className="flex flex-wrap items-center gap-1.5 short:flex-nowrap short:overflow-x-auto short:pb-1" role="group" aria-label="Produce categories">
               <button onClick={() => setCat('all')} aria-pressed={cat === 'all'} className={`min-h-[32px] shrink-0 rounded-full px-3 text-[13px] font-semibold transition ${cat === 'all' ? 'bg-inverse-surface text-inverse-on-surface' : 'border border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:bg-surface-container'}`}>All</button>
               {(Object.keys(CATEGORIES) as CategoryId[]).map((c) => (
                 <button key={c} onClick={() => setCat(c)} aria-pressed={cat === c} className={`flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition ${CATEGORIES[c].badge} ${cat === c ? 'ring-2 ring-inverse-surface' : ''}`}><span className="h-2 w-2 rounded-full" style={{ background: CATEGORIES[c].dot }} aria-hidden="true" />{cat === c ? '✓ ' : ''}{CATEGORIES[c].label}</button>
@@ -238,7 +247,7 @@ export default function PosApp() {
             </div>
           </div>
           {cat === 'all' && !q.trim() && (quickAddItems.length > 0 || extraRecents.length > 0) && (
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-md border border-outline-variant bg-surface-container-low px-2 py-1.5" aria-label="Quick add">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-md border border-outline-variant bg-surface-container-low px-2 py-1.5 short:hidden" aria-label="Quick add">
               <span className="pr-1 text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">Quick Add:</span>
               {quickAddItems.map((item) => (
                 <button key={item.product.id} onClick={() => addProduct(item.product, item.qty, { openDrawerForKg: false })} className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container-lowest px-2.5 text-[13px] font-semibold text-on-surface transition hover:border-primary">

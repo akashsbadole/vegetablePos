@@ -35,7 +35,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
         <div className="flex min-w-0 items-center gap-2">
           <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-primary text-on-primary" aria-hidden="true"><Leaf size={17} /></span>
           <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
-            <span className="font-display text-[15px] font-bold leading-tight">Sabzi POS</span>
+            <span className="hidden font-display text-[15px] font-bold leading-tight sm:inline">Sabzi POS</span>
             <span className="hidden text-outline-variant md:inline" aria-hidden="true">/</span>
             <span className="hidden max-w-[160px] truncate text-sm text-on-surface-variant md:inline" title={shopName}>{shopName}</span>
             <span className={`hidden items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold lg:inline-flex ${online ? 'bg-secondary-container text-on-secondary-container' : 'bg-hold-container text-on-hold-container'}`}>
@@ -43,7 +43,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
             </span>
           </span>
         </div>
-        <nav aria-label="Main" className="flex min-w-0 flex-1 items-center justify-center gap-1 overflow-x-auto px-1">
+        <nav aria-label="Main" className="flex min-w-0 flex-1 items-center justify-start gap-1 overflow-x-auto px-1 sm:justify-center">
           {links.map(({ href, label, icon: Icon }) => {
             const active = href === '/' ? path === '/' : path.startsWith(href);
             return (

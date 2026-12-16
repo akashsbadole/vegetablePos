@@ -74,6 +74,7 @@ test('tracked stock decrements at checkout and low-stock shows on products', asy
   await page.getByRole('button', { name: '500g', exact: true }).click();
   await page.getByRole('button', { name: 'CASH' }).click();
   await page.getByRole('button', { name: 'Exact' }).click();
+  page.on('dialog', (d) => void d.accept()); // oversell guard: tracked stock goes negative on confirm
   await page.getByRole('button', { name: /CONFIRM CASH/ }).click();
   await expect(page.getByRole('status')).toContainText('Order #101');
 
@@ -117,4 +118,44 @@ test('staff can use counter but cannot open owner-only products/settings', async
   await expect(page.getByRole('button', { name: 'Onion, ₹30 per kg', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByPlaceholder(/owner@yourshop/)).toBeVisible();
+});
+
+test('void bill: excluded from sales total, stock timeline kept in history', async ({ page }, testInfo) => {
+  await gotoPos(page);
+  await page.getByRole('button', { name: 'Coriander, ₹10 per bunch', exact: true }).click();
+  if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: /^Open cart/ }).click(); // ticket lives in the mobile drawer
+  await page.getByRole('button', { name: 'CASH' }).click();
+  await page.getByRole('button', { name: 'Exact' }).click();
+  await page.getByRole('button', { name: /CONFIRM CASH ₹10/ }).click();
+  await expect(page.getByText(/Order #\d+ saved · ₹10 · CASH/)).toBeVisible();
+  await page.getByRole('link', { name: /Dashboard/ }).click();
+  await expect(page.getByText('Total sales')).toBeVisible();
+  await page.getByRole('button', { name: /Bill #\d+ · CASH/ }).first().click();
+  await expect(page.getByTestId('bill-detail')).toBeVisible();
+  await page.getByRole('button', { name: 'Void bill' }).click();
+  await page.getByPlaceholder(/wrong item/).fill('test void');
+  await page.getByRole('button', { name: 'Confirm void' }).click();
+  await expect(page.getByText(/Voided · .*test void/)).toBeVisible();
+  await expect(page.getByText('₹0', { exact: true }).first()).toBeVisible();
+});
+
+test('backup: export then import restores shop settings', async ({ page }) => {
+  await login(page, '/settings');
+  await page.getByLabel(/Shop name/).fill('Backup Shop One');
+  await page.getByRole('button', { name: 'Save shop settings' }).click();
+  await expect(page.getByText('Shop settings saved')).toBeVisible();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Export full backup (JSON)' }).click(),
+  ]);
+  const backupPath = await download.path();
+  expect(backupPath).toBeTruthy();
+  await page.getByLabel(/Shop name/).fill('Changed Shop Name');
+  await page.getByRole('button', { name: 'Save shop settings' }).click();
+  await page.getByLabel('Import backup file').setInputFiles(backupPath!);
+  await expect(page.getByText(/Backup from/)).toBeVisible();
+  await page.getByRole('button', { name: 'Confirm restore' }).click();
+  await expect(page.getByText(/Backup restored:/)).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel(/Shop name/)).toHaveValue('Backup Shop One');
 });

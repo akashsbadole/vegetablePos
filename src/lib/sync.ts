@@ -1,6 +1,6 @@
 import { db } from './pos';
 
-export type SyncResult = 'ok' | 'nodb' | 'error';
+export type SyncResult = 'ok' | 'nodb' | 'error' | 'auth';
 
 /** Pushes unsynced rows to Postgres via /api/sync. Local data is always the source of truth for the counter. */
 export async function syncNow(): Promise<SyncResult> {
@@ -12,6 +12,7 @@ export async function syncNow(): Promise<SyncResult> {
   if (!products.length && !bills.length && !udhar.length) return 'ok';
   const res = await fetch('/api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ products, bills, udhar }) });
   if (res.status === 503) return 'nodb';
+  if (res.status === 401 || res.status === 403) return 'auth';
   if (!res.ok) return 'error';
   const pv = new Map(products.map((p) => [p.id, p.updatedAt]));
   const uv = new Map(udhar.map((u) => [u.id, u.updatedAt]));

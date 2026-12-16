@@ -1,10 +1,11 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { useSession } from 'next-auth/react';
 import Link from 'next/link';
 import { Download } from 'lucide-react';
 import {
-  DEFAULT_SETTINGS, type Bill, type Settings, db, downloadCsv, money, qtyText, recordUdharPayment, seedProducts, today, udharOutstanding,
+  DEFAULT_SETTINGS, type Bill, type Settings, db, downloadCsv, money, qtyText, recordUdharPayment, seedProducts, today, udharOutstanding, voidBill,
 } from '@/lib/pos';
 import { summarise, totalOutstanding } from '@/lib/report';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
@@ -18,6 +19,8 @@ const shiftDay = (iso: string, delta: number): string => {
 };
 
 export default function DashboardApp() {
+  const { data: session } = useSession();
+  const isOwner = (session?.user as { role?: string } | undefined)?.role === 'owner';
   const now = today();
   const [preset, setPreset] = useState<'today' | '7d' | '30d' | 'custom'>('today');
   const [from, setFrom] = useState(now);
@@ -52,7 +55,7 @@ export default function DashboardApp() {
     const fromTs = new Date(`${from}T00:00:00`).getTime();
     const toTs = new Date(`${to}T23:59:59`).getTime();
     const items: { ts: number; label: string; amount: number; bill?: Bill }[] = [];
-    for (const b of allBillsForActivity) items.push({ ts: b.createdAt, label: `Bill #${b.token} · ${b.mode.toUpperCase()}`, amount: b.total, bill: b });
+    for (const b of allBillsForActivity) items.push({ ts: b.createdAt, label: `Bill #${b.token} · ${b.mode.toUpperCase()}${b.voided === 1 ? ' · VOID' : ''}`, amount: b.total, bill: b });
     for (const u of udharAll) if (u.createdAt >= fromTs && u.createdAt <= toTs) items.push({ ts: u.createdAt, label: `Udhar to ${u.name}`, amount: u.amount });
     for (const p of payments) if (p.createdAt >= fromTs && p.createdAt <= toTs) {
       const u = udharAll.find((x) => x.id === p.udharId);
@@ -68,10 +71,10 @@ export default function DashboardApp() {
   };
 
   const exportBills = () => downloadCsv(`bills-${from}-to-${to}.csv`, [
-    ['Token', 'Date', 'Time', 'Mode', 'Items', 'Subtotal (₹)', 'Round-off (₹)', 'Tax (₹)', 'Total (₹)', 'Customer', 'Phone'],
+    ['Token', 'Date', 'Time', 'Mode', 'Items', 'Subtotal (₹)', 'Round-off (₹)', 'Tax (₹)', 'Total (₹)', 'Customer', 'Phone', 'Void'],
     ...[...bills].sort((a, b) => a.createdAt - b.createdAt).map((b) => [
       b.token, b.day, new Date(b.createdAt).toLocaleTimeString('en-IN'), b.mode.toUpperCase(),
-      b.lines.map((l) => `${l.name}${l.variantLabel ? ` (${l.variantLabel})` : ''} ${qtyText(l)}`).join('; '), b.subtotal / 100, b.roundOff / 100, (b.taxTotal ?? 0) / 100, b.total / 100, b.customerName ?? '', b.customerPhone ?? '',
+      b.lines.map((l) => `${l.name}${l.variantLabel ? ` (${l.variantLabel})` : ''} ${qtyText(l)}`).join('; '), b.subtotal / 100, b.roundOff / 100, (b.taxTotal ?? 0) / 100, b.total / 100, b.customerName ?? '', b.customerPhone ?? '', b.voided === 1 ? 'YES' : '',
     ]),
   ]);
   const exportUdhar = () => downloadCsv(`udhar-${from}-to-${to}.csv`, [
@@ -153,7 +156,7 @@ export default function DashboardApp() {
                 </li>
               ))}
             </ul>
-            {shownBill && <div className="mt-3"><BillDetail bill={shownBill} settings={settings} onPrint={printBill} /></div>}
+                    {shownBill && <div className="mt-3"><BillDetail bill={shownBill} settings={settings} onPrint={printBill} canVoid={isOwner} onVoid={(b, reason) => void voidBill(b.id, reason)} /></div>}
           </Card>
         </div>
 

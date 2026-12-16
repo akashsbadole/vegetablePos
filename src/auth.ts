@@ -1,6 +1,7 @@
 import NextAuth from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
 import { NextResponse } from 'next/server';
+import { loginLimiter } from '@/lib/ratelimit';
 
 export type Role = 'owner' | 'staff';
 
@@ -23,12 +24,31 @@ function shopUsers(): ShopUser[] {
 
 export const demoUsersEnabled = (): boolean => process.env.AUTH_ALLOW_DEMO_USERS === 'true' && !process.env.OWNER_EMAIL;
 
+// One-time production configuration warnings (never print secrets).
+const g = globalThis as unknown as { vposAuthWarned?: boolean };
+if (!g.vposAuthWarned && process.env.NODE_ENV === 'production') {
+  g.vposAuthWarned = true;
+  if (!process.env.AUTH_SECRET || process.env.AUTH_SECRET.length < 32) {
+    console.warn('[auth] AUTH_SECRET is missing or shorter than 32 characters — set a long random secret (npx auth secret).');
+  }
+  if (demoUsersEnabled()) {
+    console.warn('[auth] Demo users are ENABLED (owner@local / staff@local). Disable AUTH_ALLOW_DEMO_USERS before real use.');
+  }
+  if (process.env.OWNER_PASSWORD === 'owner1234' || process.env.STAFF_PASSWORD === 'staff1234') {
+    console.warn('[auth] A configured password matches a known demo default — change it.');
+  }
+}
+
 const STAFF_ALLOWED = ['/', '/dashboard'];
+const trustProxy = (): boolean => process.env.TRUST_PROXY === 'true';
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
-  // Self-hosted shop server (often LAN IP/hostname): trust the incoming Host header.
-  // Behind a public reverse proxy, set AUTH_URL to your canonical URL instead and remove this.
-  trustHost: true,
+  // Self-hosted shop server (often a LAN IP/hostname, no AUTH_URL): Auth.js must
+  // accept the request Host header or every LAN login fails with UntrustedHost.
+  // When AUTH_URL is set (proxied/public hosting) only that canonical origin is
+  // trusted. TRUST_PROXY additionally lets our own callback trust forwarded
+  // headers — enable it only behind your own reverse proxy.
+  trustHost: !process.env.AUTH_URL,
   pages: { signIn: '/login' },
   providers: [
     Credentials({
@@ -36,8 +56,10 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       async authorize(creds) {
         const email = String(creds?.email ?? '').trim().toLowerCase();
         const password = String(creds?.password ?? '');
+        if (!email || loginLimiter.isBlocked(email)) return null;
         const user = shopUsers().find((u) => u.email === email && u.password === password);
-        if (!user) return null;
+        if (!user) { loginLimiter.recordFailure(email); return null; }
+        loginLimiter.recordSuccess(email);
         return { id: `${user.role}-${user.email}`, email: user.email, name: user.name, role: user.role };
       },
     }),
@@ -53,13 +75,28 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     },
     authorized({ auth: session, request }) {
       const path = request.nextUrl.pathname;
-      if (path.startsWith('/api/auth') || path === '/login') return true;
+      if (path.startsWith('/api/auth') || path === '/login' || path === '/api/health') return true;
+      // API consumers get JSON, never page redirects: following a redirect turns
+      // a sync POST into a page load and the client cannot tell auth failure from success.
+      if (path.startsWith('/api/')) {
+        if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const role = (session.user as { role?: Role }).role ?? 'staff';
+        if (role === 'staff' && !(request.method === 'POST' && path === '/api/sync')) {
+          return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+        }
+        return true;
+      }
       // Next.js builds request.nextUrl from the server's bind hostname (-H), not the
       // Host header — on a LAN IP/hostname that sends browsers to the wrong origin
-      // (and drops the session cookie). Always derive the origin from Host headers.
-      const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
-      const proto = request.headers.get('x-forwarded-proto') ?? request.nextUrl.protocol.replace(':', '');
-      const origin = host ? `${proto}://${host}` : request.nextUrl.origin;
+      // (and drops the session cookie). Prefer AUTH_URL, then Host headers
+      // (forwarded ones only behind a trusted proxy).
+      const host = trustProxy()
+        ? (request.headers.get('x-forwarded-host') ?? request.headers.get('host'))
+        : request.headers.get('host');
+      const proto = trustProxy()
+        ? (request.headers.get('x-forwarded-proto') ?? request.nextUrl.protocol.replace(':', ''))
+        : request.nextUrl.protocol.replace(':', '');
+      const origin = process.env.AUTH_URL ?? (host ? `${proto}://${host}` : request.nextUrl.origin);
       if (!session?.user) {
         const signIn = new URL('/login', origin);
         signIn.searchParams.set('callbackUrl', `${origin}${path}${request.nextUrl.search}`);
