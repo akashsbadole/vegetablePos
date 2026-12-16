@@ -1,4 +1,4 @@
-import { type Bill, type CategoryId, type PayMode, type Product, type Udhar, lineTotal, udharOutstanding } from './pos';
+import { type Bill, type CategoryId, type PayMode, type Product, type Udhar, lineTotal, money, udharOutstanding } from './pos';
 
 export interface DaySales { day: string; total: number; bills: number }
 export interface ModeSplit { mode: PayMode; bills: number; amount: number }
@@ -62,3 +62,33 @@ export function summarise(bills: Bill[], from: string, to: string, products: Pro
 }
 
 export const totalOutstanding = (udhar: Udhar[]): number => udhar.reduce((s, u) => s + udharOutstanding(u), 0);
+
+/** Builds a plain-text end-of-day report suitable for email / WhatsApp sharing. */
+export function reportText(settings: { shopName: string; gstin: string }, from: string, to: string, summary: ReportSummary, owed: number): string {
+  const { sales, billCount, avgBill, taxCollected, itemCount, modes, days, top, categories } = summary;
+  const lines: string[] = [];
+  lines.push(settings.shopName);
+  if (settings.gstin) lines.push(`GSTIN: ${settings.gstin}`);
+  lines.push(`End-of-Day Report · ${from} → ${to}`);
+  lines.push('---');
+  lines.push(`Total sales: ${money(sales)}  (${billCount} bills · ${itemCount} items)`);
+  lines.push(`Average bill: ${money(avgBill)}`);
+  lines.push(`Tax collected: ${money(taxCollected)}`);
+  lines.push('');
+  lines.push('Sales by day:');
+  for (const d of days) lines.push(`  ${d.day}: ${money(d.total)} (${d.bills} bill${d.bills === 1 ? '' : 's'})`);
+  lines.push('');
+  lines.push('Payment modes:');
+  for (const m of modes) lines.push(`  ${m.mode.charAt(0).toUpperCase() + m.mode.slice(1)}: ${money(m.amount)} (${m.bills} bill${m.bills === 1 ? '' : 's'})`);
+  lines.push('');
+  lines.push('Top products:');
+  for (const t of top) lines.push(`  ${t.name}: ${money(t.revenue)}`);
+  lines.push('');
+  lines.push('Categories:');
+  for (const c of categories) lines.push(`  ${c.category}: ${money(c.revenue)}`);
+  lines.push('');
+  lines.push(`Udhar outstanding: ${money(owed)}`);
+  lines.push('');
+  lines.push(`-- ${settings.shopName} (Veg POS)`);
+  return lines.join('\n');
+}

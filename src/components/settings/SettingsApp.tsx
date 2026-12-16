@@ -129,6 +129,15 @@ export default function SettingsApp() {
         </Card>
 
         <Card>
+          <h2 className="mb-3 text-lg font-extrabold">End-of-day report</h2>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Report email (mailto recipient)"><Input value={form.reportEmail ?? ''} placeholder="you@example.com" autoCapitalize="none" onChange={(e) => setForm({ ...form, reportEmail: e.target.value })} /></Field>
+            <Field label="Report WhatsApp number"><Input value={form.reportWhatsapp ?? ''} placeholder="+919876543210" autoCapitalize="none" onChange={(e) => setForm({ ...form, reportWhatsapp: e.target.value })} /></Field>
+          </div>
+          <Button className="mt-3" onClick={() => void save({ reportEmail: form.reportEmail, reportWhatsapp: form.reportWhatsapp }, 'Report recipients saved')}>Save report recipients</Button>
+          <p className="mt-2 text-sm font-medium text-slate-500">Leave blank to fall back to clipboard. The dashboard offers one-tap email / WhatsApp sharing of the daily report at close of business.</p>
+        </Card>
+        <Card>
           <h2 className="mb-3 text-lg font-extrabold">Data</h2>
           <div className="flex flex-wrap gap-2">
             <Link href="/dashboard" className="inline-flex min-h-[44px] items-center rounded-lg bg-white px-4 font-bold ring-1 ring-slate-300 hover:bg-slate-50">Export bills / udhar (Dashboard)</Link>

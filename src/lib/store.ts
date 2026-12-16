@@ -28,6 +28,7 @@ interface PosState {
   toast: string;
   recents: string[];
   customerName: string;
+  customerPhone: string;
   paidRupees: string;
   setLines: (lines: Line[]) => void;
   addProduct: (p: Product, qty?: number, opts?: { openDrawerForKg?: boolean }) => void;
@@ -41,6 +42,7 @@ interface PosState {
   setDrawerOpen: (v: boolean) => void;
   setToast: (t: string) => void;
   setCustomerName: (v: string) => void;
+  setCustomerPhone: (v: string) => void;
   setPaidRupees: (v: string) => void;
 }
 
@@ -54,6 +56,7 @@ export const usePosStore = create<PosState>()((set) => ({
   toast: '',
   recents: readStored<string[]>('vpos.recent', []),
   customerName: '',
+  customerPhone: '',
   paidRupees: '',
 
   setLines: (lines) => set({ lines }),
@@ -73,7 +76,7 @@ export const usePosStore = create<PosState>()((set) => ({
     lines: s.lines.filter((l) => l.pid !== pid),
     ...(s.selected === pid ? { selected: null } : {}),
   })),
-  clearCart: () => set({ lines: [], selected: null, customerName: '', paidRupees: '' }),
+  clearCart: () => set({ lines: [], selected: null, customerName: '', customerPhone: '', paidRupees: '' }),
   selectLine: (selected) => set({ selected }),
   setQuery: (query) => set({ query }),
   setCategory: (category) => set({ category }),
@@ -81,6 +84,7 @@ export const usePosStore = create<PosState>()((set) => ({
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   setToast: (toast) => set({ toast }),
   setCustomerName: (customerName) => set({ customerName }),
+  setCustomerPhone: (customerPhone) => set({ customerPhone }),
   setPaidRupees: (paidRupees) => set({ paidRupees }),
 }));
 

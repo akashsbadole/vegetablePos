@@ -11,6 +11,14 @@ export async function shareBill(b: Bill, settings: Settings): Promise<void> {
   try { await navigator.clipboard.writeText(text); } catch { /* unavailable */ }
 }
 
+/** Share a report text by email (mailto) or WhatsApp (wa.me). Returns the channel used. */
+export function shareReport(text: string, shopName: string, toEmail?: string, toWhatsapp?: string): 'email' | 'whatsapp' | 'clipboard' {
+  const subject = `${shopName} — End-of-Day Report`;
+  if (toEmail) { window.open(`mailto:${toEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`, '_blank'); return 'email'; }
+  if (toWhatsapp) { window.open(`https://wa.me/${String(toWhatsapp).replace(/[^\d+]/g, '')}?text=${encodeURIComponent(text)}`, '_blank'); return 'whatsapp'; }
+  try { navigator.clipboard.writeText(text); return 'clipboard'; } catch { return 'clipboard'; }
+}
+
 export default function BillDetail({ bill, settings, onPrint, onVoid, canVoid }: { bill: Bill; settings: Settings; onPrint: (b: Bill) => void; onVoid?: (b: Bill, reason: string) => void; canVoid?: boolean }) {
   const [voiding, setVoiding] = useState(false);
   const [reason, setReason] = useState('');

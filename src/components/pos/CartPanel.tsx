@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { toDataURL } from 'qrcode';
-import { ArrowLeft, Banknote, BookOpen, Calculator, Check, ChevronDown, ChevronUp, Minus, Pause, Play, Plus, QrCode, ShoppingBasket, User, Volume2, X } from 'lucide-react';
+import { ArrowLeft, Banknote, BookOpen, Calculator, Check, ChevronDown, ChevronUp, Minus, Pause, Play, Plus, Phone, QrCode, ShoppingBasket, User, Volume2, X } from 'lucide-react';
 import { type Held, type Line, type PayMode, type Settings, lineTotal, money, qtyText, roundTotal, sumLines } from '@/lib/pos';
 import { usePosStore } from '@/lib/store';
 import WeightPad from './WeightPad';
@@ -76,6 +76,7 @@ export default function CartPanel(p: Props) {
   const selected = usePosStore((s) => s.selected);
   const drawerOpen = usePosStore((s) => s.drawerOpen);
   const customerName = usePosStore((s) => s.customerName);
+  const customerPhone = usePosStore((s) => s.customerPhone);
   const paidRupees = usePosStore((s) => s.paidRupees);
   const selectLine = usePosStore((s) => s.selectLine);
   const setQty = usePosStore((s) => s.setQty);
@@ -83,6 +84,7 @@ export default function CartPanel(p: Props) {
   const clearCart = usePosStore((s) => s.clearCart);
   const setDrawerOpen = usePosStore((s) => s.setDrawerOpen);
   const setCustomerName = usePosStore((s) => s.setCustomerName);
+  const setCustomerPhone = usePosStore((s) => s.setCustomerPhone);
   const setPaidRupees = usePosStore((s) => s.setPaidRupees);
   const [calcOpen, setCalcOpen] = useState(false);
   const [calcBuffer, setCalcBuffer] = useState('');
@@ -95,8 +97,8 @@ export default function CartPanel(p: Props) {
   const diff = total - (paidEntered ? paidPaise : 0);
 
   useEffect(() => {
-    if (!lines.length) { setPay(null); setCustomerName(''); setPaidRupees(''); setCalcBuffer(''); setCalcDisplay('0'); }
-  }, [lines.length, setCustomerName, setPaidRupees]);
+    if (!lines.length) { setPay(null); setCustomerName(''); setCustomerPhone(''); setPaidRupees(''); setCalcBuffer(''); setCalcDisplay('0'); }
+  }, [lines.length, setCustomerName, setCustomerPhone, setPaidRupees]);
 
   const calcEval = (): number | null => {
     if (!calcBuffer) return null;
@@ -129,7 +131,7 @@ export default function CartPanel(p: Props) {
     if (!pay) return;
     const mode = pay;
     setPay(null);
-    p.onCheckout(mode, { ...e, name: e.name ?? (customerName.trim() || undefined) });
+    p.onCheckout(mode, { ...e, name: e.name ?? (customerName.trim() || undefined), phone: e.phone ?? (customerPhone.trim() || undefined) });
   };
 
   const adjust = (l: Line, delta: number) => {
@@ -166,8 +168,16 @@ export default function CartPanel(p: Props) {
           </div>
         </div>
         <div className="flex items-center gap-2 border-b border-outline-variant bg-surface-container-low px-3 py-1.5 short:hidden">
-          <User size={17} className="shrink-0 text-on-surface-variant" aria-hidden="true" />
-          <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} aria-label="Customer name for bill" placeholder="Customer for bill / Udhar…" className="min-h-[36px] min-w-0 flex-1 bg-transparent text-sm font-medium outline-none placeholder:text-on-surface-variant" />
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex items-center gap-1">
+              <User size={16} className="shrink-0 text-on-surface-variant" aria-hidden="true" />
+              <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} aria-label="Customer name for bill" placeholder="Customer for bill / Udhar…" className="min-w-0 flex-1 min-h-[34px] bg-transparent text-sm font-medium outline-none placeholder:text-on-surface-variant" />
+            </div>
+            <div className="flex items-center gap-1">
+              <Phone size={16} className="shrink-0 text-on-surface-variant" aria-hidden="true" />
+              <input value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value.replace(/[^\d+]/g, ''))} inputMode="tel" aria-label="Customer mobile number" placeholder="Mobile number" className="min-w-0 flex-1 min-h-[34px] bg-transparent text-sm font-medium outline-none placeholder:text-on-surface-variant" />
+            </div>
+          </div>
           {p.held.length > 0 && <span className="shrink-0 rounded bg-hold-container px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-on-hold-container">Held: {p.held.length}</span>}
         </div>
         {p.held.length > 0 && (

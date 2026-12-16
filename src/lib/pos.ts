@@ -28,9 +28,9 @@ export const udharOutstanding = (u: Udhar): number => (u.voided === 1 ? 0 : Math
 export const isLowStock = (p: Product): boolean => p.stockQty != null && p.stockQty <= 0;
 export interface Held { id: string; createdAt: number; lines: Line[] }
 export type VoiceLang = 'hi-IN' | 'mr-IN' | 'en-IN';
-export interface Settings { shopName: string; upiId: string; rounding: Rounding; voiceLang: VoiceLang; speak: boolean; gstin: string; shopState: string; autoPrint: boolean; catalogSeeded?: boolean; interState: boolean; paperSize: '80mm' | '58mm' | 'A4' }
+export interface Settings { shopName: string; upiId: string; rounding: Rounding; voiceLang: VoiceLang; speak: boolean; gstin: string; shopState: string; autoPrint: boolean; catalogSeeded?: boolean; interState: boolean; paperSize: '80mm' | '58mm' | 'A4'; reportEmail?: string; reportWhatsapp?: string; lastReportShared?: string }
 
-export const DEFAULT_SETTINGS: Settings = { shopName: 'Sabzi Mandi', upiId: '', rounding: 'none', voiceLang: 'hi-IN', speak: true, gstin: '', shopState: '', autoPrint: false, interState: false, paperSize: '80mm' };
+export const DEFAULT_SETTINGS: Settings = { shopName: 'Sabzi Mandi', upiId: '', rounding: 'none', voiceLang: 'hi-IN', speak: true, gstin: '', shopState: '', autoPrint: false, interState: false, paperSize: '80mm', reportEmail: '', reportWhatsapp: '', lastReportShared: '' };
 
 export const CATEGORIES: Record<CategoryId, { label: string; badge: string; tile: string; dot: string }> = {
   leafy: { label: 'Leafy Greens', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#059669' },

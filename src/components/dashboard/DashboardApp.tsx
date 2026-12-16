@@ -3,14 +3,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useSession } from 'next-auth/react';
 import Link from 'next/link';
-import { Download } from 'lucide-react';
+import { Download, Mail, Phone } from 'lucide-react';
 import {
   DEFAULT_SETTINGS, type Bill, type Settings, db, downloadCsv, money, qtyText, recordUdharPayment, seedProducts, today, udharOutstanding, voidBill,
 } from '@/lib/pos';
-import { summarise, totalOutstanding } from '@/lib/report';
+import { summarise, reportText, totalOutstanding } from '@/lib/report';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import BillPrint from '@/components/pos/BillPrint';
-import BillDetail from './BillDetail';
+import BillDetail, { shareReport } from './BillDetail';
 import { DailyBars, ModeDonut, TopBars } from './charts';
 
 const shiftDay = (iso: string, delta: number): string => {
@@ -30,6 +30,7 @@ export default function DashboardApp() {
   const [payAmt, setPayAmt] = useState('');
   const [payNote, setPayNote] = useState('');
   const [printBillState, setPrintBillState] = useState<Bill | null>(null);
+  const [sharedVia, setSharedVia] = useState<'email' | 'whatsapp' | null>(null);
 
   useEffect(() => { seedProducts(); }, []);
   useEffect(() => {
@@ -68,6 +69,15 @@ export default function DashboardApp() {
     setPrintBillState(b);
     setSelBill(b.id);
     requestAnimationFrame(() => setTimeout(() => window.print(), 60));
+  };
+
+  const shareToday = (channel: 'email' | 'whatsapp') => {
+    const text = reportText(settings, from, to, report, owed);
+    const toEmail = channel === 'email' ? settings.reportEmail : undefined;
+    const toWhatsapp = channel === 'whatsapp' ? settings.reportWhatsapp : undefined;
+    shareReport(text, settings.shopName, toEmail, toWhatsapp);
+    setSharedVia(channel);
+    setTimeout(() => setSharedVia(null), 4000);
   };
 
   const exportBills = () => downloadCsv(`bills-${from}-to-${to}.csv`, [
@@ -160,6 +170,26 @@ export default function DashboardApp() {
           </Card>
         </div>
 
+        <Card>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h2 className="text-lg font-extrabold">End-of-day report</h2>
+            {sharedVia && <span className={`text-xs font-semibold ${sharedVia === 'email' ? 'text-blue-700' : 'text-green-700'}`}>Shared via {sharedVia === 'email' ? 'email' : 'WhatsApp'}</span>}
+          </div>
+          <p className="text-sm text-slate-500 mb-3">Share the sales summary for this range by email or WhatsApp. Set recipients in Settings - End-of-day report.</p>
+          <div className="grid grid-cols-2 gap-2">
+            {settings.reportEmail ? (
+              <Button onClick={() => shareToday('email')}><Mail size={17} aria-hidden="true" /> Email report</Button>
+            ) : (
+              <Button variant="secondary" disabled><Mail size={17} aria-hidden="true" /> Set email in Settings</Button>
+            )}
+            {settings.reportWhatsapp ? (
+              <Button onClick={() => shareToday('whatsapp')}><Phone size={17} aria-hidden="true" /> WhatsApp report</Button>
+            ) : (
+              <Button variant="secondary" disabled><Phone size={17} aria-hidden="true" /> Set WhatsApp in Settings</Button>
+            )}
+          </div>
+          {settings.lastReportShared && <p className="mt-2 text-xs font-medium text-slate-500">Last shared: {settings.lastReportShared}</p>}
+        </Card>
         <Card>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-extrabold">Udhar outstanding · {money(owed)}</h2>
