@@ -1,33 +1,134 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toDataURL } from 'qrcode';
-import { ArrowLeft, Banknote, BookOpen, Calculator, Check, ChevronDown, ChevronUp, Minus, Pause, Play, Plus, Phone, QrCode, ShoppingBasket, User, Volume2, X } from 'lucide-react';
-import { type Held, type Line, type PayMode, type Settings, lineTotal, money, qtyText, roundTotal, sumLines } from '@/lib/pos';
+import { ArrowLeft, Banknote, BookOpen, Calculator, Check, ChevronDown, ChevronUp, Minus, Pause, Play, Plus, Phone, QrCode, ShoppingBasket, Split, User, Volume2, X } from 'lucide-react';
+import {
+  type CheckoutExtra, type Held, type Line, type PayMode, type PaymentMode, type PaymentPart, type Settings,
+  billChange, discountFromInput, lineTotal, money, qtyText, roundTotal, sumLines, upiPayUrl, validatePayments,
+} from '@/lib/pos';
+import { createUpiIntent, fetchUpiIntent, UPI_POLL_MS } from '@/lib/upi';
 import { usePosStore } from '@/lib/store';
 import WeightPad from './WeightPad';
 
-type Extra = { tendered?: number | null; name?: string; phone?: string };
-
 interface Props {
   held: Held[]; onHold: () => void; onResume: (h: Held) => void;
-  nextToken: number; settings: Settings; onCheckout: (m: PayMode, e: Extra) => void;
+  nextToken: number; settings: Settings; onCheckout: (m: PayMode, e: CheckoutExtra) => void;
   onSpeakTotal: () => void; checkoutBusy?: boolean;
 }
 
-function PayPanel({ mode, total, settings, busy, initialTendered, initialName, onBack, onConfirm }: { mode: PayMode; total: number; settings: Settings; busy?: boolean; initialTendered?: number | null; initialName?: string; onBack: () => void; onConfirm: (e: Extra) => void }) {
+interface SplitPart { mode: PaymentMode; amount: string; tendered: string; }
+const toPaise = (s: string): number => { const n = parseFloat(s); return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0; };
+
+function PayPanel({ mode, total, settings, busy, initialTendered, initialName, initialPhone, onBack, onConfirm }: {
+  mode: PayMode; total: number; settings: Settings; busy?: boolean;
+  initialTendered?: number | null; initialName?: string; initialPhone?: string;
+  onBack: () => void; onConfirm: (e: CheckoutExtra) => void;
+}) {
   const [tendered, setTendered] = useState<number | null>(initialTendered ?? null);
   const [name, setName] = useState(initialName ?? '');
-  const [phone, setPhone] = useState('');
+  const [phone, setPhone] = useState(initialPhone ?? '');
   const [qr, setQr] = useState('');
-  useEffect(() => {
-    if (mode !== 'upi' || !settings.upiId) return;
-    const url = `upi://pay?pa=${encodeURIComponent(settings.upiId)}&pn=${encodeURIComponent(settings.shopName)}&am=${(total / 100).toFixed(2)}&cu=INR`;
-    toDataURL(url, { width: 240, margin: 1 }).then(setQr).catch(() => setQr(''));
-  }, [mode, settings.upiId, settings.shopName, total]);
+  const [intentState, setIntentState] = useState<'idle' | 'creating' | 'pending' | 'paid' | 'unavailable' | 'timeout'>('idle');
+  const [intentMsg, setIntentMsg] = useState('');
+  const [parts, setParts] = useState<SplitPart[]>([
+    { mode: 'cash', amount: '', tendered: '' },
+    { mode: 'upi', amount: '', tendered: '' },
+  ]);
+  const upiRef = useRef(`VP${Date.now().toString(36).toUpperCase()}`);
+  const confirmed = useRef(false);
+  const onConfirmRef = useRef(onConfirm);
+  onConfirmRef.current = onConfirm;
+  const confirmOnce = (e: CheckoutExtra) => { if (confirmed.current) return; confirmed.current = true; onConfirmRef.current(e); };
 
-  const change = tendered === null ? null : tendered - total;
+  useEffect(() => {
+    if (mode !== 'upi') return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let attempts = 0;
+    setQr(''); setIntentState('creating'); setIntentMsg('Creating UPI payment request…');
+    if (settings.upiId) {
+      const url = upiPayUrl(settings.upiId, settings.shopName, total, upiRef.current);
+      toDataURL(url, { width: 240, margin: 1 }).then((u) => { if (!cancelled) setQr(u); }).catch(() => undefined);
+    }
+    void createUpiIntent(total, upiRef.current).then(({ intent, unavailable }) => {
+      if (cancelled) return;
+      if (!intent) {
+        setIntentState('unavailable');
+        setIntentMsg(unavailable ?? 'Auto-confirm unavailable — confirm manually after checking your UPI app.');
+        return;
+      }
+      if (intent.status === 'paid') {
+        setIntentState('paid'); setIntentMsg('Payment confirmed automatically ✓');
+        confirmOnce({ upiRef: intent.ref ?? upiRef.current });
+        return;
+      }
+      setIntentState('pending');
+      setIntentMsg(`Waiting for UPI confirmation… Ref ${intent.ref ?? upiRef.current}`);
+      timer = setInterval(async () => {
+        attempts++;
+        if (attempts > 72) {
+          if (timer) clearInterval(timer);
+          setIntentState('timeout');
+          setIntentMsg('Auto-confirm timed out — check your UPI app and press PAYMENT RECEIVED.');
+          return;
+        }
+        const cur = await fetchUpiIntent(intent.id);
+        if (cancelled) return;
+        if (cur?.status === 'paid') {
+          if (timer) clearInterval(timer);
+          setIntentState('paid'); setIntentMsg('Payment confirmed automatically ✓');
+          confirmOnce({ upiRef: cur.ref ?? intent.ref ?? upiRef.current });
+        } else if (cur?.status === 'failed') {
+          if (timer) clearInterval(timer);
+          setIntentState('unavailable');
+          setIntentMsg('Payment failed or cancelled — try again or confirm manually after checking your UPI app.');
+        }
+      }, UPI_POLL_MS);
+    }).catch(() => {
+      if (!cancelled) { setIntentState('unavailable'); setIntentMsg('Auto-confirm unavailable — confirm manually after checking your UPI app.'); }
+    });
+    return () => { cancelled = true; if (timer) clearInterval(timer); };
+  }, [mode, total, settings.upiId, settings.shopName]);
+
+  const change = mode === 'cash' && tendered !== null ? tendered - total : 0;
   const confirmCls = 'sticky bottom-0 z-10 mt-2 flex min-h-[56px] w-full items-center justify-center gap-2 rounded-md bg-primary text-lg font-headline font-bold text-on-primary transition hover:bg-primary-container active:bg-primary-container disabled:opacity-40';
   const denom = (active: boolean) => `min-h-[52px] rounded border font-headline text-lg font-bold transition ${active ? 'border-inverse-surface bg-inverse-surface text-inverse-on-surface' : 'border-outline-variant bg-surface-container-lowest text-on-surface hover:border-primary'}`;
+
+  // Split-payment derivations
+  const splitPaise = parts.map((p) => ({ ...p, paise: toPaise(p.amount) }));
+  const allocated = splitPaise.reduce((s, p) => s + p.paise, 0);
+  const remaining = total - allocated;
+  const buildPayments = (): PaymentPart[] => splitPaise
+    .filter((p) => p.paise > 0)
+    .map((p) => ({
+      mode: p.mode, amount: p.paise,
+      ...(p.mode === 'cash' && p.tendered.trim() ? { tendered: toPaise(p.tendered) } : {}),
+    }));
+  const hasUdharPart = splitPaise.some((p) => p.mode === 'udhar' && p.paise > 0);
+  const splitPayments = buildPayments();
+  const splitCheck = remaining !== 0
+    ? { ok: false as const, error: remaining > 0 ? `${money(remaining)} still to allocate` : `Over-allocated by ${money(-remaining)}` }
+    : validatePayments(splitPayments, total);
+  const splitError = !splitCheck.ok ? splitCheck.error : hasUdharPart && !name.trim() ? 'Customer name is required for the udhar part' : '';
+  const splitChange = billChange({ mode: 'split', total, tendered: null, payments: splitPayments });
+  const setPart = (i: number, patch: Partial<SplitPart>) => setParts((cur) => cur.map((p, idx) => (idx === i ? { ...p, ...patch } : p)));
+
+  const confirmSplit = () => {
+    if (splitError || busy) return;
+    const stamp = Date.now().toString(36).toUpperCase();
+    let upiSeen = 0;
+    const payments: PaymentPart[] = splitPaise.filter((p) => p.paise > 0).map((p, i) => ({
+      mode: p.mode, amount: p.paise,
+      ...(p.mode === 'cash' && p.tendered.trim() ? { tendered: toPaise(p.tendered) } : {}),
+      ...(p.mode === 'upi' ? { ref: `SP${stamp}-${++upiSeen || i + 1}` } : {}),
+    }));
+    confirmOnce({
+      payments, tendered: null,
+      upiRef: payments.some((p) => p.mode === 'upi') ? `SP${stamp}` : undefined,
+      name: name.trim() || undefined, phone: phone.trim() || undefined,
+    });
+  };
+
   return (
     <div>
       <button onClick={onBack} className="mb-1 flex min-h-[44px] items-center gap-1 text-sm font-semibold text-on-surface-variant hover:text-on-surface"><ArrowLeft size={17} aria-hidden="true" /> Back · {mode.toUpperCase()} {money(total)}</button>
@@ -42,12 +143,12 @@ function PayPanel({ mode, total, settings, busy, initialTendered, initialName, o
           <input type="number" inputMode="numeric" min={0} step="0.5" value={tendered === null ? '' : tendered / 100} placeholder="Other amount received ₹" aria-label="Other amount received"
             onChange={(e) => { const v = parseFloat(e.target.value); setTendered(v > 0 ? Math.round(v * 100) : null); }}
             className="mt-1.5 min-h-[48px] w-full rounded border border-outline-variant bg-surface-container-lowest px-3 text-base font-semibold outline-none focus:border-primary focus:ring-1 focus:ring-primary" />
-          {change !== null && (
+          {tendered !== null && (
             <div className={`mt-1.5 rounded px-2 py-1.5 text-center font-headline text-xl font-bold ${change >= 0 ? 'bg-secondary-container text-on-secondary-container' : 'bg-udhar-container text-on-udhar-container'}`}>
               {change >= 0 ? `Return ${money(change)}` : `Short ${money(-change)}`}
             </div>
           )}
-          <button className={confirmCls} disabled={busy || (change !== null && change < 0)} onClick={() => onConfirm({ tendered: tendered ?? total })}><Check size={20} aria-hidden="true" /> CONFIRM CASH {money(total)}</button>
+          <button className={confirmCls} disabled={busy || (tendered !== null && change < 0)} onClick={() => confirmOnce({ tendered: tendered ?? total })}><Check size={20} aria-hidden="true" /> CONFIRM CASH {money(total)}</button>
         </>
       )}
       {mode === 'upi' && (
@@ -55,15 +156,64 @@ function PayPanel({ mode, total, settings, busy, initialTendered, initialName, o
           <div className="grid place-items-center rounded border border-outline-variant bg-surface-container-lowest p-2">
             {qr ? <img src={qr} alt="UPI QR" className="h-40 w-40 short:h-28 short:w-28" /> : <p className="py-4 text-center text-sm font-semibold text-on-surface-variant">{settings.upiId ? 'Generating QR…' : 'Add your UPI ID in Summary → Settings to show a QR. You can still confirm payment below.'}</p>}
             {qr && <p className="text-sm font-semibold">Scan to pay {money(total)}</p>}
+            <p className="text-xs font-medium text-on-surface-variant">Ref {upiRef.current}</p>
           </div>
-          <button className={confirmCls} disabled={busy} onClick={() => onConfirm({})}><Check size={20} aria-hidden="true" /> PAYMENT RECEIVED</button>
+          <p className={`mt-1.5 rounded px-2 py-1.5 text-center text-xs font-semibold ${intentState === 'paid' ? 'bg-secondary-container text-on-secondary-container' : intentState === 'pending' || intentState === 'creating' ? 'bg-upi-container text-on-upi-container' : 'bg-surface-container text-on-surface-variant'}`}>{intentMsg}</p>
+          <button className={confirmCls} disabled={busy} onClick={() => confirmOnce({ upiRef: upiRef.current })}><Check size={20} aria-hidden="true" /> PAYMENT RECEIVED</button>
         </>
       )}
       {mode === 'udhar' && (
         <>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name *" autoFocus className="min-h-[52px] w-full rounded border border-outline-variant bg-surface-container-lowest px-3 text-base font-semibold outline-none focus:border-primary focus:ring-1 focus:ring-primary" />
           <input value={phone} onChange={(e) => setPhone(e.target.value.replace(/[^\d+]/g, ''))} inputMode="tel" placeholder="Phone (optional)" className="mt-1.5 min-h-[52px] w-full rounded border border-outline-variant bg-surface-container-lowest px-3 text-base font-semibold outline-none focus:border-primary focus:ring-1 focus:ring-primary" />
-          <button className={confirmCls} disabled={busy || !name.trim()} onClick={() => onConfirm({ name: name.trim(), phone })}><Check size={20} aria-hidden="true" /> SAVE UDHAR {money(total)}</button>
+          <button className={confirmCls} disabled={busy || !name.trim()} onClick={() => confirmOnce({ name: name.trim(), phone })}><Check size={20} aria-hidden="true" /> SAVE UDHAR {money(total)}</button>
+        </>
+      )}
+      {mode === 'split' && (
+        <>
+          <div className="space-y-1.5">
+            {parts.map((part, i) => (
+              <div key={i} className="rounded border border-outline-variant bg-surface-container-lowest p-1.5">
+                <div className="flex items-center gap-1.5">
+                  <select value={part.mode} onChange={(e) => setPart(i, { mode: e.target.value as PaymentMode, tendered: '' })} aria-label={`Split part ${i + 1} mode`}
+                    className="min-h-[44px] rounded border border-outline-variant bg-surface-container-low px-1.5 text-sm font-semibold outline-none focus:border-primary">
+                    <option value="cash">Cash</option>
+                    <option value="upi">UPI</option>
+                    <option value="udhar">Udhar</option>
+                  </select>
+                  <span className="text-sm font-semibold text-on-surface-variant">₹</span>
+                  <input type="number" inputMode="decimal" min={0} step="1" value={part.amount} onChange={(e) => setPart(i, { amount: e.target.value })} aria-label={`Split part ${i + 1} amount`} placeholder="Amount"
+                    className="min-h-[44px] min-w-0 flex-1 rounded border border-outline-variant bg-surface-container-lowest px-2 text-right font-headline text-base font-bold outline-none focus:border-primary" />
+                  <button type="button" disabled={parts.length <= 2} onClick={() => setParts((cur) => cur.filter((_, idx) => idx !== i))} aria-label={`Remove split part ${i + 1}`}
+                    className="grid min-h-[44px] min-w-[40px] place-items-center rounded text-error transition hover:bg-error-container disabled:opacity-30"><X size={17} aria-hidden="true" /></button>
+                </div>
+                {part.mode === 'cash' && (
+                  <input type="number" inputMode="decimal" min={0} step="1" value={part.tendered} onChange={(e) => setPart(i, { tendered: e.target.value })} aria-label={`Split part ${i + 1} cash received`} placeholder="Cash received (optional — defaults to amount)"
+                    className="mt-1 min-h-[40px] w-full rounded border border-outline-variant bg-surface-container-lowest px-2 text-sm font-semibold outline-none focus:border-primary" />
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <button type="button" disabled={parts.length >= 6} onClick={() => setParts((cur) => [...cur, { mode: cur.some((p) => p.mode === 'cash') ? 'upi' : 'cash', amount: '', tendered: '' }])}
+              className="min-h-[40px] rounded border border-outline-variant bg-surface-container-lowest px-2.5 text-sm font-semibold text-on-surface hover:bg-surface-container disabled:opacity-40">+ Add part</button>
+            {remaining !== 0 && (
+              <button type="button" onClick={() => { const idx = parts.findIndex((p) => !p.amount); const at = idx >= 0 ? idx : 0; setPart(at, { amount: String(remaining / 100) }); }}
+                className="min-h-[40px] rounded bg-upi-container px-2.5 text-sm font-semibold text-on-upi-container">Fill remaining {money(remaining > 0 ? remaining : 0)}</button>
+            )}
+            <span className={`ml-auto text-sm font-headline font-bold tabular-nums ${remaining === 0 ? 'text-primary' : remaining > 0 ? 'text-on-surface-variant' : 'text-error'}`}>
+              {remaining === 0 ? 'Fully allocated' : remaining > 0 ? `Left ${money(remaining)}` : `Over ${money(-remaining)}`}
+            </span>
+          </div>
+          {splitChange > 0 && <p className="mt-1 rounded bg-secondary-container px-2 py-1 text-center text-sm font-bold text-on-secondary-container">Change to return {money(splitChange)}</p>}
+          {hasUdharPart && (
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name *" aria-label="Udhar customer name" className="min-h-[44px] rounded border border-outline-variant bg-surface-container-lowest px-2 text-sm font-semibold outline-none focus:border-primary focus:ring-1 focus:ring-primary" />
+              <input value={phone} onChange={(e) => setPhone(e.target.value.replace(/[^\d+]/g, ''))} inputMode="tel" placeholder="Phone (optional)" aria-label="Udhar customer phone" className="min-h-[44px] rounded border border-outline-variant bg-surface-container-lowest px-2 text-sm font-semibold outline-none focus:border-primary focus:ring-1 focus:ring-primary" />
+            </div>
+          )}
+          {splitError && <p className="mt-1.5 rounded bg-hold-container px-2 py-1 text-center text-sm font-semibold text-on-hold-container">{splitError}</p>}
+          <button className={confirmCls} disabled={busy || !!splitError} onClick={confirmSplit}><Check size={20} aria-hidden="true" /> CONFIRM SPLIT {money(total)}</button>
         </>
       )}
     </div>
@@ -72,12 +222,17 @@ function PayPanel({ mode, total, settings, busy, initialTendered, initialName, o
 
 export default function CartPanel(p: Props) {
   const [pay, setPay] = useState<PayMode | null>(null);
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [calcBuffer, setCalcBuffer] = useState('');
+  const [calcDisplay, setCalcDisplay] = useState('0');
   const lines = usePosStore((s) => s.lines);
   const selected = usePosStore((s) => s.selected);
   const drawerOpen = usePosStore((s) => s.drawerOpen);
   const customerName = usePosStore((s) => s.customerName);
   const customerPhone = usePosStore((s) => s.customerPhone);
   const paidRupees = usePosStore((s) => s.paidRupees);
+  const discountKind = usePosStore((s) => s.discountKind);
+  const discountRaw = usePosStore((s) => s.discountRaw);
   const selectLine = usePosStore((s) => s.selectLine);
   const setQty = usePosStore((s) => s.setQty);
   const removeLine = usePosStore((s) => s.removeLine);
@@ -86,11 +241,12 @@ export default function CartPanel(p: Props) {
   const setCustomerName = usePosStore((s) => s.setCustomerName);
   const setCustomerPhone = usePosStore((s) => s.setCustomerPhone);
   const setPaidRupees = usePosStore((s) => s.setPaidRupees);
-  const [calcOpen, setCalcOpen] = useState(false);
-  const [calcBuffer, setCalcBuffer] = useState('');
-  const [calcDisplay, setCalcDisplay] = useState('0');
+  const setDiscountKind = usePosStore((s) => s.setDiscountKind);
+  const setDiscountRaw = usePosStore((s) => s.setDiscountRaw);
   const subtotal = sumLines(lines);
-  const total = roundTotal(subtotal, p.settings.rounding);
+  const discountInfo = discountFromInput(subtotal, discountKind, discountRaw);
+  const discounted = subtotal - discountInfo.discount;
+  const total = roundTotal(discounted, p.settings.rounding);
   const sel = lines.find((l) => l.pid === selected) ?? null;
   const paidPaise = Math.round((parseFloat(paidRupees) || 0) * 100);
   const paidEntered = paidRupees !== '' && Number.isFinite(parseFloat(paidRupees));
@@ -127,7 +283,7 @@ export default function CartPanel(p: Props) {
     if (r !== null && Number.isFinite(r)) setPaidRupees(String(r));
   };
 
-  const confirmPay = (e: Extra) => {
+  const confirmPay = (e: CheckoutExtra) => {
     if (!pay) return;
     const mode = pay;
     setPay(null);
@@ -140,7 +296,7 @@ export default function CartPanel(p: Props) {
   };
 
   const payBtn = (m: PayMode, label: string, icon: React.ReactNode, cls: string) => (
-    <button disabled={!lines.length || p.checkoutBusy} onClick={() => setPay(m)} className={`flex min-h-[60px] flex-col items-center justify-center gap-0.5 rounded-md py-2 font-headline text-[15px] font-bold text-white transition disabled:opacity-30 ${cls}`}>{icon}{label}</button>
+    <button disabled={!lines.length || p.checkoutBusy} onClick={() => setPay(m)} className={`flex min-h-[60px] flex-col items-center justify-center gap-0.5 rounded-md py-2 font-headline text-[13px] font-bold text-white transition disabled:opacity-30 ${cls}`}>{icon}{label}</button>
   );
 
   const calcKey = (label: string, key: string, cls: string) => (
@@ -184,7 +340,7 @@ export default function CartPanel(p: Props) {
           <div className="flex gap-2 overflow-x-auto border-b border-outline-variant px-2 py-1.5">
             {p.held.map((h, i) => (
               <button key={h.id} onClick={() => p.onResume(h)} className="flex min-h-[40px] shrink-0 items-center gap-2 rounded bg-hold-container px-3 text-sm font-semibold text-on-hold-container ring-1 ring-on-hold-container/30">
-                <Play size={14} aria-hidden="true" /> Held {i + 1} · {h.lines.length} items · {money(sumLines(h.lines))}
+                <Play size={14} aria-hidden="true" /> Held {i + 1}{h.name ? ` · ${h.name}` : ''} · {h.lines.length} items · {money(sumLines(h.lines))}
               </button>
             ))}
           </div>
@@ -215,11 +371,19 @@ export default function CartPanel(p: Props) {
               );
             })}
           </div>
-          {sel && <div className="p-2"><WeightPad line={sel} onQty={(q) => setQty(sel.pid, q)} onClose={() => selectLine(null)} /></div>}
+          {sel && <div className="p-2"><WeightPad line={sel} onQty={(q) => setQty(sel.pid, q)} onClose={() => selectLine(null)} scaleBaud={p.settings.scaleBaud} /></div>}
         </div>
         <div className="order-scroll mt-auto max-h-[62dvh] shrink-0 space-y-2 overflow-y-auto border-t border-outline-variant bg-surface-container-low p-3">
           {!pay && (
             <>
+              <div className="flex items-center gap-1.5 rounded-md border border-outline-variant bg-surface-container-lowest px-2 py-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">Discount</span>
+                <button type="button" onClick={() => setDiscountKind('rupee')} aria-label="Discount in rupees" aria-pressed={discountKind === 'rupee'} className={`min-h-[32px] min-w-[32px] rounded px-1.5 text-xs font-bold ${discountKind === 'rupee' ? 'bg-inverse-surface text-inverse-on-surface' : 'bg-surface-container text-on-surface'}`}>₹</button>
+                <button type="button" onClick={() => setDiscountKind('percent')} aria-label="Discount in percent" aria-pressed={discountKind === 'percent'} className={`min-h-[32px] min-w-[32px] rounded px-1.5 text-xs font-bold ${discountKind === 'percent' ? 'bg-inverse-surface text-inverse-on-surface' : 'bg-surface-container text-on-surface'}`}>%</button>
+                <input type="number" inputMode="decimal" min={0} max={discountKind === 'percent' ? 100 : undefined} step="0.5" value={discountRaw} onChange={(e) => setDiscountRaw(e.target.value)} aria-label="Discount value" placeholder={discountKind === 'percent' ? '0%' : '0'}
+                  className="min-h-[34px] w-20 rounded border border-outline-variant bg-surface-container-low px-1.5 text-right font-headline text-sm font-semibold tabular-nums outline-none focus:border-primary focus:ring-1 focus:ring-primary" />
+                {discountInfo.discount > 0 && <span className="ml-auto font-headline text-sm font-bold tabular-nums text-primary">−{money(discountInfo.discount)}</span>}
+              </div>
               <div className="space-y-1.5 rounded-md border border-outline-variant bg-surface-container-lowest p-2 short:hidden">
                 <div className="flex items-center justify-between gap-2">
                   <label htmlFor="paid-amount" className="text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">Paid (₹)</label>
@@ -261,8 +425,14 @@ export default function CartPanel(p: Props) {
               )}
             </>
           )}
-          {p.settings.rounding !== 'none' && total !== subtotal && (
-            <div className="flex justify-between text-[13px] font-medium text-on-surface-variant"><span>Subtotal {money(subtotal)}</span><span>Round-off {total - subtotal > 0 ? '+' : '−'}{money(Math.abs(total - subtotal))}</span></div>
+          {discountInfo.discount > 0 && (
+            <div className="space-y-0.5 text-[13px] font-medium text-on-surface-variant">
+              <div className="flex justify-between"><span>Subtotal</span><span className="tabular-nums">{money(subtotal)}</span></div>
+              <div className="flex justify-between font-semibold text-primary"><span>Discount{discountKind === 'percent' && discountInfo.value ? ` (${discountInfo.value}%)` : ''}</span><span className="tabular-nums">−{money(discountInfo.discount)}</span></div>
+            </div>
+          )}
+          {p.settings.rounding !== 'none' && total !== discounted && (
+            <div className="flex justify-between text-[13px] font-medium text-on-surface-variant"><span>Subtotal {money(discounted)}</span><span>Round-off {total - discounted > 0 ? '+' : '−'}{money(Math.abs(total - discounted))}</span></div>
           )}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -274,12 +444,13 @@ export default function CartPanel(p: Props) {
             <span className="font-display text-[32px] font-bold leading-9 tabular-nums">{money(total)}</span>
           </div>
           {pay ? (
-            <PayPanel mode={pay} total={total} settings={p.settings} busy={p.checkoutBusy} initialTendered={paidEntered ? paidPaise : null} initialName={customerName} onBack={() => setPay(null)} onConfirm={confirmPay} />
+            <PayPanel mode={pay} total={total} settings={p.settings} busy={p.checkoutBusy} initialTendered={paidEntered ? paidPaise : null} initialName={customerName} initialPhone={customerPhone} onBack={() => setPay(null)} onConfirm={confirmPay} />
           ) : (
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {payBtn('cash', 'CASH', <Banknote size={20} aria-hidden="true" />, 'bg-primary hover:bg-primary-container')}
               {payBtn('upi', 'UPI / QR', <QrCode size={20} aria-hidden="true" />, 'bg-upi hover:opacity-90')}
               {payBtn('udhar', 'UDHAR', <BookOpen size={20} aria-hidden="true" />, 'bg-udhar hover:opacity-90')}
+              {payBtn('split', 'SPLIT PAY', <Split size={20} aria-hidden="true" />, 'bg-inverse-surface hover:opacity-90')}
             </div>
           )}
         </div>

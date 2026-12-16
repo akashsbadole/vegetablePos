@@ -19,10 +19,23 @@ export function salesByDay(bills: Bill[], from: string, to: string): DaySales[] 
 
 export function byMode(bills: Bill[], from: string, to: string): ModeSplit[] {
   const modes: PayMode[] = ['cash', 'upi', 'udhar'];
-  return modes.map((mode) => {
-    const rows = inRange(bills, from, to).filter((b) => b.mode === mode);
-    return { mode, bills: rows.length, amount: rows.reduce((s, b) => s + b.total, 0) };
-  });
+  const acc: Record<string, { amount: number; bills: Set<string> }> = {
+    cash: { amount: 0, bills: new Set() }, upi: { amount: 0, bills: new Set() }, udhar: { amount: 0, bills: new Set() },
+  };
+  for (const b of inRange(bills, from, to)) {
+    if (b.mode === 'split' && b.payments?.length) {
+      // Split bills contribute each payment part to its own mode bucket; bills count unique bills per mode.
+      for (const p of b.payments) {
+        if (p.mode in acc && p.amount > 0) { acc[p.mode].amount += p.amount; acc[p.mode].bills.add(b.id); }
+      }
+    } else if (b.mode in acc) {
+      acc[b.mode].amount += b.total; acc[b.mode].bills.add(b.id);
+    } else {
+      // Legacy split bill with no payment parts: keep the total visible under udhar? No — count under cash fallback would mislead.
+      // Attribute to the first mode only if payments are missing is impossible; keep sales totals reconciled by adding to cash? Better skip from mode split only if unknown.
+    }
+  }
+  return modes.map((mode) => ({ mode, bills: acc[mode].bills.size, amount: acc[mode].amount }));
 }
 
 export function topProducts(bills: Bill[], from: string, to: string, n = 10): ProductSale[] {
@@ -46,7 +59,7 @@ export function byCategory(bills: Bill[], from: string, to: string, products: Pr
 
 export interface ReportSummary {
   sales: number; billCount: number; avgBill: number; taxCollected: number; itemCount: number;
-  modes: ModeSplit[]; days: DaySales[]; top: ProductSale[]; categories: CategorySale[];
+  discountTotal: number; modes: ModeSplit[]; days: DaySales[]; top: ProductSale[]; categories: CategorySale[];
 }
 
 export function summarise(bills: Bill[], from: string, to: string, products: Product[]): ReportSummary {
@@ -55,6 +68,7 @@ export function summarise(bills: Bill[], from: string, to: string, products: Pro
   return {
     sales, billCount: rows.length, avgBill: rows.length ? Math.round(sales / rows.length) : 0,
     taxCollected: rows.reduce((s, b) => s + (b.taxTotal ?? 0), 0),
+    discountTotal: rows.reduce((s, b) => s + (b.discount ?? 0), 0),
     itemCount: rows.reduce((s, b) => s + b.lines.length, 0),
     modes: byMode(bills, from, to), days: salesByDay(bills, from, to),
     top: topProducts(bills, from, to), categories: byCategory(bills, from, to, products),
@@ -72,6 +86,7 @@ export function reportText(settings: { shopName: string; gstin: string }, from: 
   lines.push(`End-of-Day Report · ${from} → ${to}`);
   lines.push('---');
   lines.push(`Total sales: ${money(sales)}  (${billCount} bills · ${itemCount} items)`);
+  if (summary.discountTotal) lines.push(`Discounts given: ${money(summary.discountTotal)}`);
   lines.push(`Average bill: ${money(avgBill)}`);
   lines.push(`Tax collected: ${money(taxCollected)}`);
   lines.push('');

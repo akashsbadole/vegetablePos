@@ -61,6 +61,76 @@ const TOTAL = set('total', 'bill', 'kitna', 'kitne', 'kitni', 'टोटल', '�
 const isNum = (t: string) => /^₹?\d/.test(t);
 const clamp = (q: number) => Math.min(Math.max(q, 10), 100000);
 
+/** Command/unit/number tokens never take part in fuzzy matching, so noise cannot turn "remove" into a product. */
+const STOP = new Set<string>([...SEP, ...REMOVE, ...CLEAR, ...HOLD, ...TOTAL, ...KG, ...G, ...RS]);
+const isStop = (t: string) => STOP.has(t) || /\d/.test(t);
+
+/** English plural forms -> singular candidates: onions→onion, tomatoes→tomato, chillies→chilli, bunches→bunch. */
+const VAR: Record<string, string[]> = {};
+const variants = (t: string): string[] => {
+  const hit = VAR[t];
+  if (hit) return hit;
+  const out = new Set<string>([t]);
+  if (/^[a-z]+$/.test(t) && t.length > 3) {
+    if (t.endsWith('ies')) out.add(t.slice(0, -3) + 'y');
+    if (t.endsWith('es')) out.add(t.slice(0, -2));
+    if (t.endsWith('s') && !t.endsWith('ss')) out.add(t.slice(0, -1));
+  }
+  const arr = [...out];
+  VAR[t] = arr;
+  return arr;
+};
+const sameTok = (a: string, b: string): boolean => {
+  if (a === b) return true;
+  const vb = variants(b);
+  return variants(a).some((x) => vb.includes(x));
+};
+
+const lev = (a: string, b: string): number => {
+  if (a === b) return 0;
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = tmp;
+    }
+  }
+  return prev[b.length];
+};
+
+/** Conservative ASR-noise match: union/onin→onion, shimla mirchi→shimla mirch. Rejects tomato↔potato. */
+const fuzzyTok = (a: string, b: string): { dist: number; maxLen: number } | null => {
+  if (!/^[a-z]+$/.test(a) || !/^[a-z]+$/.test(b)) return null;
+  let dist = Infinity, maxLen = 0;
+  for (const x of variants(a)) for (const y of variants(b)) {
+    if (x.length < 4 || y.length < 4) continue;
+    const d = lev(x, y), ml = Math.max(x.length, y.length);
+    if (d < dist || (d === dist && ml > maxLen)) { dist = d; maxLen = ml; }
+  }
+  if (!Number.isFinite(dist) || !maxLen) return null;
+  const limit = maxLen >= 6 ? 2 : 1;
+  if (dist > limit || 1 - dist / maxLen < 0.75) return null;
+  return { dist, maxLen };
+};
+
+interface LexEntry { p: Product; toks: string[] }
+const buildLex = (products: Product[]): LexEntry[] => {
+  const out: LexEntry[] = [];
+  for (const p of products) {
+    const seen = new Set<string>();
+    for (const a of aliasesOf(p)) {
+      const s = a.trim();
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      out.push({ p, toks: s.split(' ') });
+    }
+  }
+  return out;
+};
+
 function quantity(toks: string[], p: Product): number {
   for (let i = 0; i < toks.length; i++) {
     const m = toks[i].match(/^(₹)?(\d+(?:\.\d+)?)(.*)$/);
@@ -75,7 +145,7 @@ function quantity(toks: string[], p: Product): number {
   return 1000;
 }
 
-function parseOne(text: string, products: Product[]): Intent[] {
+function parseOne(text: string, lex: LexEntry[]): Intent[] {
   const toks = norm(text).split(' ').filter(Boolean).map((t) => (SEP.has(t) ? '|' : NUM.has(t) ? String(NUM.get(t)) : t));
   const segs: string[][] = [];
   let cur: string[] = [];
@@ -86,10 +156,26 @@ function parseOne(text: string, products: Product[]): Intent[] {
   for (const seg of segs) {
     const ms: { start: number; end: number; p: Product }[] = [];
     for (let i = 0; i < seg.length;) {
-      let best: { n: number; p: Product } | null = null;
-      for (const p of products) for (const a of aliasesOf(p)) {
-        const n = a.split(' ').length;
-        if ((!best || n > best.n) && seg.slice(i, i + n).join(' ') === a) best = { n, p };
+      let best: { n: number; exact: boolean; sim: number; p: Product } | null = null;
+      for (const al of lex) {
+        const n = al.toks.length;
+        if (n > seg.length - i) continue;
+        let exact = true, dist = 0, total = 0, ok = true;
+        for (let k = 0; k < n; k++) {
+          const a = al.toks[k], b = seg[i + k];
+          if (sameTok(a, b)) { total += Math.max(a.length, b.length); continue; }
+          exact = false;
+          if (isStop(b)) { ok = false; break; }
+          const f = fuzzyTok(a, b);
+          if (!f) { ok = false; break; }
+          dist += f.dist; total += f.maxLen;
+        }
+        if (!ok || !total) continue;
+        const sim = 1 - dist / total;
+        if (!exact && sim < 0.8) continue;
+        if (!best || n > best.n || (n === best.n && (exact !== best.exact ? exact : sim > best.sim))) {
+          best = { n, exact, sim, p: al.p };
+        }
       }
       if (best) { ms.push({ start: i, end: i + best.n, p: best.p }); i += best.n; } else i++;
     }
@@ -117,8 +203,9 @@ function parseOne(text: string, products: Product[]): Intent[] {
 
 /** Tries every recogniser alternative (helps in noisy counters) and keeps the one that understood the most. */
 export function parseVoice(alts: string[], products: Product[]): Intent[] {
+  const lex = buildLex(products);
   let best: Intent[] = [];
-  for (const a of alts) { const r = parseOne(a, products); if (r.length > best.length) best = r; }
+  for (const a of alts) { const r = parseOne(a, lex); if (r.length > best.length) best = r; }
   return best;
 }
 

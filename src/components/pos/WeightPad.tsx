@@ -1,21 +1,59 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { Delete, X } from 'lucide-react';
+import { Delete, PlugZap, X } from 'lucide-react';
 import { type Line, amountToQty, lineTotal, money, qtyText } from '@/lib/pos';
+import { connectScale, scaleSupported, type ScaleConnection } from '@/lib/scale';
 
 const KG_CHIPS = [{ l: '100g', q: 100 }, { l: '250g', q: 250 }, { l: '500g', q: 500 }, { l: '750g', q: 750 }, { l: '1 kg', q: 1000 }, { l: '2 kg', q: 2000 }, { l: '5 kg', q: 5000 }];
 const UNIT_CHIPS = [{ l: '½', q: 500 }, { l: '1', q: 1000 }, { l: '2', q: 2000 }, { l: '3', q: 3000 }, { l: '5', q: 5000 }, { l: '10', q: 10000 }];
 const KEYS = ['7', '8', '9', '⌫', '4', '5', '6', '.', '1', '2', '3', '0'];
 
-export default function WeightPad({ line, onQty, onClose }: { line: Line; onQty: (q: number) => void; onClose: () => void }) {
+export default function WeightPad({ line, onQty, onClose, scaleBaud = 9600 }: { line: Line; onQty: (q: number) => void; onClose: () => void; scaleBaud?: number }) {
   const [mode, setMode] = useState<'weight' | 'amount'>('weight');
   const [gUnit, setGUnit] = useState<'g' | 'kg'>('g');
   const [buf, setBuf] = useState('');
+  const [scaleStatus, setScaleStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
+  const [scaleMsg, setScaleMsg] = useState('');
   const root = useRef<HTMLDivElement>(null);
+  const connRef = useRef<ScaleConnection | null>(null);
+  const canScale = scaleSupported();
   useEffect(() => { root.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [line.pid]);
   useEffect(() => setBuf(''), [line.pid, mode, gUnit]);
+  useEffect(() => () => {
+    const c = connRef.current;
+    connRef.current = null;
+    if (c) void c.close();
+  }, [line.pid]);
 
   const isKg = line.unit === 'kg';
+  const toggleScale = async () => {
+    if (scaleStatus === 'connected' || scaleStatus === 'connecting') {
+      const c = connRef.current; connRef.current = null;
+      if (c) await c.close();
+      setScaleStatus('idle'); setScaleMsg('');
+      return;
+    }
+    if (!canScale) return;
+    setScaleStatus('connecting'); setScaleMsg(`Opening serial port at ${scaleBaud} baud — choose your scale…`);
+    try {
+      const conn = await connectScale(scaleBaud, (r) => {
+        const kg = (r.grams / 1000).toFixed(3);
+        setScaleMsg(`${r.stable ? 'Stable' : 'Stabilising'} · ${kg} kg`);
+        if (r.stable && r.grams > 0) {
+          const q = Math.min(100000, Math.round(r.grams));
+          setBuf(String(+(q / 1000).toFixed(3)));
+          onQty(q);
+        }
+      }, (msg) => { setScaleStatus('error'); setScaleMsg(msg); connRef.current = null; });
+      connRef.current = conn;
+      setScaleStatus('connected');
+      setScaleMsg(`Connected at ${scaleBaud} baud — place item on scale`);
+    } catch (e) {
+      setScaleStatus('error');
+      setScaleMsg(e instanceof Error ? e.message : 'Could not connect scale');
+    }
+  };
+
   const toQty = (s: string): number => {
     const v = parseFloat(s);
     if (!(v > 0)) return 0;
@@ -50,6 +88,18 @@ export default function WeightPad({ line, onQty, onClose }: { line: Line; onQty:
           <button className="min-h-[48px] rounded bg-hold-container px-4 text-sm font-bold text-on-hold-container" onClick={() => setGUnit(gUnit === 'g' ? 'kg' : 'g')}>{gUnit} ⇄</button>
         )}
       </div>
+      {isKg && (
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => void toggleScale()} disabled={!canScale || scaleStatus === 'connecting'} aria-label="Connect weighing scale" aria-pressed={scaleStatus === 'connected'}
+            title={canScale ? `Connect serial weighing scale at ${scaleBaud} baud` : 'Electronic scale needs Chrome/Edge desktop (Web Serial); use keypad or chips instead'}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded border px-3 text-sm font-headline font-semibold transition disabled:opacity-40 ${scaleStatus === 'connected' ? 'border-primary bg-secondary-container text-on-secondary-container' : 'border-outline-variant bg-surface-container-lowest text-on-surface hover:border-primary'}`}>
+            <PlugZap size={16} aria-hidden="true" /> {scaleStatus === 'connected' ? 'Scale on' : scaleStatus === 'connecting' ? 'Connecting…' : 'Scale'}
+          </button>
+          <span className={`min-w-0 flex-1 text-xs font-medium ${scaleStatus === 'error' ? 'text-error' : 'text-on-surface-variant'}`}>
+            {scaleMsg || (canScale ? 'Live electronic scale (grams / kg)' : 'Scale unavailable in this browser — type keys or tap chips')}
+          </span>
+        </div>
+      )}
       <div className="mb-2 flex gap-1.5 overflow-x-auto pb-1">
         {(isKg ? KG_CHIPS : UNIT_CHIPS).map((c) => (
           <button key={c.l} onClick={() => { onQty(c.q); setBuf(''); }}

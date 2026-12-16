@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { CategoryId, Line, Product } from './pos';
+import type { CategoryId, DiscountKind, Line, Product } from './pos';
 
 export type CategoryFilter = 'all' | CategoryId;
 
@@ -30,6 +30,8 @@ interface PosState {
   customerName: string;
   customerPhone: string;
   paidRupees: string;
+  discountKind: DiscountKind;
+  discountRaw: string;
   setLines: (lines: Line[]) => void;
   addProduct: (p: Product, qty?: number, opts?: { openDrawerForKg?: boolean }) => void;
   setQty: (pid: string, qty: number) => void;
@@ -44,6 +46,8 @@ interface PosState {
   setCustomerName: (v: string) => void;
   setCustomerPhone: (v: string) => void;
   setPaidRupees: (v: string) => void;
+  setDiscountKind: (v: DiscountKind) => void;
+  setDiscountRaw: (v: string) => void;
 }
 
 export const usePosStore = create<PosState>()((set) => ({
@@ -58,6 +62,8 @@ export const usePosStore = create<PosState>()((set) => ({
   customerName: '',
   customerPhone: '',
   paidRupees: '',
+  discountKind: readStored<DiscountKind>('vpos.discountKind', 'rupee'),
+  discountRaw: readStored<string>('vpos.discountRaw', ''),
 
   setLines: (lines) => set({ lines }),
   addProduct: (p, qty = 1000, opts) => {
@@ -76,7 +82,7 @@ export const usePosStore = create<PosState>()((set) => ({
     lines: s.lines.filter((l) => l.pid !== pid),
     ...(s.selected === pid ? { selected: null } : {}),
   })),
-  clearCart: () => set({ lines: [], selected: null, customerName: '', customerPhone: '', paidRupees: '' }),
+  clearCart: () => set({ lines: [], selected: null, customerName: '', customerPhone: '', paidRupees: '', discountKind: 'rupee', discountRaw: '' }),
   selectLine: (selected) => set({ selected }),
   setQuery: (query) => set({ query }),
   setCategory: (category) => set({ category }),
@@ -86,6 +92,8 @@ export const usePosStore = create<PosState>()((set) => ({
   setCustomerName: (customerName) => set({ customerName }),
   setCustomerPhone: (customerPhone) => set({ customerPhone }),
   setPaidRupees: (paidRupees) => set({ paidRupees }),
+  setDiscountKind: (discountKind) => set({ discountKind }),
+  setDiscountRaw: (discountRaw) => set({ discountRaw }),
 }));
 
 // Persist cart + recents to the same localStorage keys the counter used before Zustand.
@@ -94,6 +102,8 @@ if (typeof window !== 'undefined') {
     try {
       if (state.lines !== prev.lines) window.localStorage.setItem('vpos.cart', JSON.stringify(state.lines));
       if (state.recents !== prev.recents) window.localStorage.setItem('vpos.recent', JSON.stringify(state.recents));
+      if (state.discountKind !== prev.discountKind) window.localStorage.setItem('vpos.discountKind', JSON.stringify(state.discountKind));
+      if (state.discountRaw !== prev.discountRaw) window.localStorage.setItem('vpos.discountRaw', JSON.stringify(state.discountRaw));
     } catch { /* storage full/blocked: counter keeps working in-memory */ }
   });
 }
