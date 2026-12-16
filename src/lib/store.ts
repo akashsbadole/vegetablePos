@@ -33,7 +33,7 @@ interface PosState {
   discountKind: DiscountKind;
   discountRaw: string;
   setLines: (lines: Line[]) => void;
-  addProduct: (p: Product, qty?: number, opts?: { openDrawerForKg?: boolean }) => void;
+  addProduct: (p: Product, qty?: number, opts?: { openDrawerForKg?: boolean; variantLabel?: string; rateOverride?: number }) => void;
   setQty: (pid: string, qty: number) => void;
   removeLine: (pid: string) => void;
   clearCart: () => void;
@@ -66,16 +66,23 @@ export const usePosStore = create<PosState>()((set) => ({
   discountRaw: readStored<string>('vpos.discountRaw', ''),
 
   setLines: (lines) => set({ lines }),
-  addProduct: (p, qty = 1000, opts) => {
+  addProduct: (p: Product, qty = 1000, opts?: { openDrawerForKg?: boolean; variantLabel?: string; rateOverride?: number }) => {
     const openDrawerForKg = opts?.openDrawerForKg ?? true;
-    set((s) => ({
-      lines: s.lines.some((l) => l.pid === p.id)
-        ? s.lines.map((l) => (l.pid === p.id ? { ...l, qty: l.qty + qty } : l))
-        : [...s.lines, lineFromProduct(p, qty)],
-      selected: p.id,
-      recents: [p.id, ...s.recents.filter((id) => id !== p.id)].slice(0, 8),
-      ...(openDrawerForKg && p.unit === 'kg' && typeof window !== 'undefined' && window.innerWidth < 768 ? { drawerOpen: true } : {}),
-    }));
+    const variantLabel = opts?.variantLabel ?? undefined;
+    const rate = opts?.rateOverride ?? p.rate;
+    const displayName = variantLabel ? `${p.name} · ${variantLabel}` : p.name;
+    set((s) => {
+      const existingIdx = s.lines.findIndex((l) => l.pid === p.id && l.variantLabel === variantLabel);
+      if (existingIdx >= 0) {
+        return { lines: s.lines.map((line, i) => i === existingIdx ? { ...line, qty: line.qty + qty } : line), selected: p.id, recents: [p.id, ...s.recents.filter((id) => id !== p.id)].slice(0, 8) };
+      }
+      return {
+        lines: [...s.lines, { pid: p.id, name: displayName, emoji: p.emoji, unit: p.unit, rate, qty, variantLabel, hsn: p.hsn, gstRate: p.gstRate ?? 0, category: p.category }],
+        selected: p.id,
+        recents: [p.id, ...s.recents.filter((id) => id !== p.id)].slice(0, 8),
+        ...(openDrawerForKg && p.unit === 'kg' && typeof window !== 'undefined' && window.innerWidth < 768 ? { drawerOpen: true } : {}),
+      };
+    });
   },
   setQty: (pid, qty) => set((s) => ({ lines: s.lines.map((l) => (l.pid === pid ? { ...l, qty } : l)) })),
   removeLine: (pid) => set((s) => ({

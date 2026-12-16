@@ -83,6 +83,18 @@ export default function SettingsApp() {
         </Card>
 
         <Card>
+          <h2 className="mb-3 text-lg font-extrabold">Counter & tokens</h2>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="Counter ID"><Input value={form.counterId ?? ''} placeholder="counter-1" autoCapitalize="none" onChange={(e) => setForm({ ...form, counterId: e.target.value })} /></Field>
+            <Field label="Counter name"><Input value={form.counterName ?? ''} placeholder="Counter 1" onChange={(e) => setForm({ ...form, counterName: e.target.value })} /></Field>
+            <Field label="Counter group"><Input value={form.counterGroup ?? ''} placeholder="shop-main" autoCapitalize="none" onChange={(e) => setForm({ ...form, counterGroup: e.target.value })} /></Field>
+          </div>
+          <Button className="mt-3" onClick={() => void save({}, 'Counter settings saved')}>Save counter settings</Button>
+          <p className="mt-2 text-sm font-medium text-slate-500">Give every billing counter a unique Counter ID and the same Counter group. With Postgres sync enabled, counters in the same group share the day&apos;s token sequence through the server so two counters never hand out the same token. Without Postgres each browser numbers its own tokens from 101.</p>
+          {form.sharedTokenDay && <p className="mt-1 text-xs font-semibold text-slate-500">Last shared token: #{form.sharedToken ?? 0} for {form.sharedTokenDay}</p>}
+        </Card>
+
+        <Card>
           <h2 className="mb-3 text-lg font-extrabold">Billing & printing</h2>
           <div className="text-sm font-bold text-slate-600">Bill rounding</div>
           <div className="mt-1 grid grid-cols-3 gap-2" role="group" aria-label="Bill rounding">
@@ -126,6 +138,43 @@ export default function SettingsApp() {
               </button>
             </div>
           </div>
+          <div className="mt-3 text-sm font-bold text-slate-600">Voice button behaviour</div>
+          <div className="mt-1 grid grid-cols-2 gap-2" role="group" aria-label="Voice input mode">
+            {([{ v: 'tap', l: 'Tap to start / stop' }, { v: 'hold', l: 'Hold to talk' }] as const).map((m) => (
+              <button key={m.v} onClick={() => void save({ voiceMode: m.v }, 'Voice mode saved')} aria-pressed={(form.voiceMode ?? 'tap') === m.v}
+                className={`min-h-[48px] rounded-lg px-3 text-sm font-bold ${(form.voiceMode ?? 'tap') === m.v ? 'bg-ink text-white' : 'bg-slate-100 ring-1 ring-slate-300'}`}>{m.l}</button>
+            ))}
+          </div>
+        </Card>
+
+        <Card>
+          <h2 className="mb-3 text-lg font-extrabold">Hardware & receipt printing</h2>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Print method">
+              <select value={form.printerMode ?? 'browser'} onChange={(e) => void save({ printerMode: e.target.value as 'browser' | 'network' }, 'Print method saved')} className={selectCls}>
+                <option value="browser">Browser (Ctrl+P / normal printer)</option>
+                <option value="network">Network thermal (ESC/POS over TCP)</option>
+              </select>
+            </Field>
+            <Field label="Printer host">
+              <Input value={form.printerHost ?? ''} placeholder="192.168.1.50" autoCapitalize="none" onChange={(e) => setForm({ ...form, printerHost: e.target.value })} />
+            </Field>
+            <Field label="Printer port">
+              <Input type="number" value={String(form.printerPort ?? 9100)} onChange={(e) => setForm({ ...form, printerPort: Number(e.target.value) || 9100 })} />
+            </Field>
+            <Field label="Weighing scale baud rate">
+              <select value={String(form.scaleBaud ?? 9600)} onChange={(e) => void save({ scaleBaud: Number(e.target.value) || 9600 }, 'Scale baud rate saved')} className={selectCls}>
+                <option value="9600">9600</option><option value="19200">19200</option><option value="38400">38400</option><option value="115200">115200</option>
+              </select>
+            </Field>
+            <div className="flex items-end">
+              <button onClick={() => void save({ openCashDrawer: !form.openCashDrawer }, 'Cash drawer preference saved')} aria-pressed={!!form.openCashDrawer} className={`flex min-h-[44px] w-full items-center justify-between rounded-lg px-3 font-bold ring-1 ring-slate-300 ${form.openCashDrawer ? 'bg-ink text-white' : 'bg-white'}`}>
+                <span>Open cash drawer after print</span><Badge tone={form.openCashDrawer ? 'green' : 'slate'}>{form.openCashDrawer ? 'ON' : 'OFF'}</Badge>
+              </button>
+            </div>
+          </div>
+          <Button className="mt-3" onClick={() => void save({}, 'Printer settings saved')}>Save printer settings</Button>
+          <p className="mt-2 text-sm font-medium text-slate-500">Network thermal sends ESC/POS bytes from the server to the configured host:port and pulses the cash drawer when enabled on cash bills; if the printer is unreachable, the bill falls back to the browser print dialog. Browser print works with any system printer. Electronic weighing scales use Web Serial in Chrome/Edge on desktop; connect from the weight pad (Scale button) using this baud rate.</p>
         </Card>
 
         <Card>

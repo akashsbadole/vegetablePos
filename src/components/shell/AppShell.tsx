@@ -3,13 +3,15 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { signOut, useSession } from 'next-auth/react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { BarChart3, LayoutGrid, Leaf, LogOut, Package, Settings as SettingsIcon, Wifi, WifiOff } from 'lucide-react';
+import { BarChart3, LayoutGrid, Leaf, ListOrdered, LogOut, Package, Settings as SettingsIcon, Users, Wifi, WifiOff } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { db } from '@/lib/pos';
 
 const LINKS = [
   { href: '/', label: 'Counter', icon: LayoutGrid },
   { href: '/dashboard', label: 'Dashboard', icon: BarChart3 },
+  { href: '/queue', label: 'Queue', icon: ListOrdered },
+  { href: '/customers', label: 'Customers', icon: Users },
   { href: '/products', label: 'Products', icon: Package },
   { href: '/settings', label: 'Settings', icon: SettingsIcon },
 ];
@@ -27,7 +29,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   }, []);
   const role = (session?.user as { role?: string } | undefined)?.role;
   if (path === '/login') return <div className="flex h-dvh flex-col bg-surface">{children}</div>;
-  const links = LINKS.filter((l) => role !== 'staff' || l.href === '/' || l.href === '/dashboard');
+  const links = LINKS.filter((l) => role !== 'staff' || l.href === '/' || l.href === '/dashboard' || l.href === '/queue');
   const shopName = shop?.value.shopName || 'Sabzi Mandi';
   return (
     <div className="flex h-dvh flex-col bg-surface">

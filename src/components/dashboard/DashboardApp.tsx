@@ -3,15 +3,19 @@ import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useSession } from 'next-auth/react';
 import Link from 'next/link';
-import { Download, Mail, Phone } from 'lucide-react';
+import { Download, Mail, MessageCircle, Phone } from 'lucide-react';
 import {
-  DEFAULT_SETTINGS, type Bill, type Settings, db, downloadCsv, money, qtyText, recordUdharPayment, seedProducts, today, udharOutstanding, voidBill,
+  DEFAULT_SETTINGS, type Bill, type Settings, db, downloadCsv, logUdharReminder, money, qtyText, recordUdharPayment,
+  reminderLinks, seedProducts, today, udharOutstanding, udharReminderMessage, voidBill,
 } from '@/lib/pos';
 import { summarise, reportText, totalOutstanding } from '@/lib/report';
+import { printBillNetwork } from '@/lib/print';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import BillPrint from '@/components/pos/BillPrint';
 import BillDetail, { shareReport } from './BillDetail';
 import { DailyBars, ModeDonut, TopBars } from './charts';
+import ShiftCard from './ShiftCard';
+import AuditCard from './AuditCard';
 
 const shiftDay = (iso: string, delta: number): string => {
   const d = new Date(`${iso}T00:00:00`); d.setDate(d.getDate() + delta);
@@ -21,6 +25,7 @@ const shiftDay = (iso: string, delta: number): string => {
 export default function DashboardApp() {
   const { data: session } = useSession();
   const isOwner = (session?.user as { role?: string } | undefined)?.role === 'owner';
+  const actor = session?.user?.email ?? session?.user?.name ?? 'local';
   const now = today();
   const [preset, setPreset] = useState<'today' | '7d' | '30d' | 'custom'>('today');
   const [from, setFrom] = useState(now);
@@ -29,10 +34,13 @@ export default function DashboardApp() {
   const [payFor, setPayFor] = useState<string | null>(null);
   const [payAmt, setPayAmt] = useState('');
   const [payNote, setPayNote] = useState('');
+  const [payMode, setPayMode] = useState<'cash' | 'upi'>('cash');
   const [printBillState, setPrintBillState] = useState<Bill | null>(null);
   const [sharedVia, setSharedVia] = useState<'email' | 'whatsapp' | null>(null);
+  const [toast, setToast] = useState('');
 
   useEffect(() => { seedProducts(); }, []);
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 4000); return () => clearTimeout(t); }, [toast]);
   useEffect(() => {
     if (preset === 'today') { setFrom(now); setTo(now); }
     if (preset === '7d') { setFrom(shiftDay(now, -6)); setTo(now); }
@@ -40,10 +48,10 @@ export default function DashboardApp() {
   }, [preset, now]);
 
   const bills = useLiveQuery(() => db.bills.where('day').between(from, to, true, true).toArray(), [from, to]) ?? [];
-  const allBillsForActivity = bills;
   const products = useLiveQuery(() => db.products.toArray(), []) ?? [];
   const udharAll = useLiveQuery(() => db.udhar.toArray(), []) ?? [];
   const payments = useLiveQuery(() => db.udharPayments.toArray(), []) ?? [];
+  const returns = useLiveQuery(() => db.returns.orderBy('createdAt').reverse().toArray(), []) ?? [];
   const settingsRow = useLiveQuery(() => db.settings.get('app'), []);
   const settings: Settings = { ...DEFAULT_SETTINGS, ...(settingsRow?.value ?? {}) };
 
@@ -51,24 +59,39 @@ export default function DashboardApp() {
   const outstandingRecs = udharAll.filter((u) => !u.settled && udharOutstanding(u) > 0).sort((a, b) => a.createdAt - b.createdAt);
   const owed = totalOutstanding(udharAll);
   const lowStock = products.filter((p) => p.active !== 0 && p.stockQty != null && p.stockQty <= 0);
+  const rangeReturns = useMemo(() => returns.filter((r) => r.day >= from && r.day <= to), [returns, from, to]);
+  const refundTotal = rangeReturns.reduce((s, r) => s + r.refundAmount, 0);
 
   const activity = useMemo(() => {
     const fromTs = new Date(`${from}T00:00:00`).getTime();
     const toTs = new Date(`${to}T23:59:59`).getTime();
     const items: { ts: number; label: string; amount: number; bill?: Bill }[] = [];
-    for (const b of allBillsForActivity) items.push({ ts: b.createdAt, label: `Bill #${b.token} · ${b.mode.toUpperCase()}${b.voided === 1 ? ' · VOID' : ''}`, amount: b.total, bill: b });
+    for (const b of bills) items.push({ ts: b.createdAt, label: `Bill #${b.token} · ${b.mode.toUpperCase()}${b.voided === 1 ? ' · VOID' : ''}`, amount: b.total, bill: b });
     for (const u of udharAll) if (u.createdAt >= fromTs && u.createdAt <= toTs) items.push({ ts: u.createdAt, label: `Udhar to ${u.name}`, amount: u.amount });
     for (const p of payments) if (p.createdAt >= fromTs && p.createdAt <= toTs) {
       const u = udharAll.find((x) => x.id === p.udharId);
-      items.push({ ts: p.createdAt, label: `Udhar payment from ${u?.name ?? 'customer'}`, amount: -p.amount });
+      items.push({ ts: p.createdAt, label: `Udhar payment from ${u?.name ?? 'customer'}${p.mode === 'upi' ? ' · UPI' : ''}`, amount: -p.amount });
     }
     return items.sort((a, b) => b.ts - a.ts).slice(0, 25);
-  }, [allBillsForActivity, udharAll, payments, from, to]);
+  }, [bills, udharAll, payments, from, to]);
 
   const printBill = (b: Bill) => {
-    setPrintBillState(b);
     setSelBill(b.id);
-    requestAnimationFrame(() => setTimeout(() => window.print(), 60));
+    setPrintBillState(b);
+    const openDrawer = !!settings.openCashDrawer && (b.mode === 'cash' || (b.payments ?? []).some((p) => p.mode === 'cash'));
+    const browserPrint = () => requestAnimationFrame(() => setTimeout(() => window.print(), 60));
+    if (settings.printerMode === 'network' && settings.printerHost?.trim()) {
+      void printBillNetwork(b, settings, openDrawer).then((r) => {
+        if (!r.ok) {
+          setToast(`${r.error ?? 'Network printer failed'} — falling back to browser print`);
+          browserPrint();
+        } else {
+          setToast(`Bill #${b.token} sent to printer ${settings.printerHost}:${settings.printerPort ?? 9100}`);
+        }
+      });
+      return;
+    }
+    browserPrint();
   };
 
   const shareToday = (channel: 'email' | 'whatsapp') => {
@@ -81,15 +104,28 @@ export default function DashboardApp() {
   };
 
   const exportBills = () => downloadCsv(`bills-${from}-to-${to}.csv`, [
-    ['Token', 'Date', 'Time', 'Mode', 'Items', 'Subtotal (₹)', 'Round-off (₹)', 'Tax (₹)', 'Total (₹)', 'Customer', 'Phone', 'Void'],
+    ['Token', 'Date', 'Time', 'Mode', 'Items', 'Subtotal (₹)', 'Discount (₹)', 'Round-off (₹)', 'Tax (₹)', 'Total (₹)', 'Status', 'Customer', 'Phone', 'Counter', 'Cashier', 'Void', 'Void reason'],
     ...[...bills].sort((a, b) => a.createdAt - b.createdAt).map((b) => [
       b.token, b.day, new Date(b.createdAt).toLocaleTimeString('en-IN'), b.mode.toUpperCase(),
-      b.lines.map((l) => `${l.name}${l.variantLabel ? ` (${l.variantLabel})` : ''} ${qtyText(l)}`).join('; '), b.subtotal / 100, b.roundOff / 100, (b.taxTotal ?? 0) / 100, b.total / 100, b.customerName ?? '', b.customerPhone ?? '', b.voided === 1 ? 'YES' : '',
+      b.lines.map((l) => `${l.name}${l.variantLabel ? ` (${l.variantLabel})` : ''} ${qtyText(l)}`).join('; '),
+      b.subtotal / 100, (b.discount ?? 0) / 100, b.roundOff / 100, (b.taxTotal ?? 0) / 100, b.total / 100,
+      b.status ?? '', b.customerName ?? '', b.customerPhone ?? '', b.counterName ?? '', b.cashier ?? '', b.voided === 1 ? 'YES' : '', b.voidReason ?? '',
     ]),
   ]);
   const exportUdhar = () => downloadCsv(`udhar-${from}-to-${to}.csv`, [
-    ['Date', 'Name', 'Phone', 'Amount (₹)', 'Paid (₹)', 'Outstanding (₹)', 'Status'],
-    ...[...udharAll].sort((a, b) => a.createdAt - b.createdAt).map((u) => [new Date(u.createdAt).toLocaleDateString('en-IN'), u.name, u.phone, u.amount / 100, (u.paidAmount ?? 0) / 100, udharOutstanding(u) / 100, u.settled ? 'PAID' : 'DUE']),
+    ['Date', 'Name', 'Phone', 'Amount (₹)', 'Paid (₹)', 'Outstanding (₹)', 'Status', 'Last reminded'],
+    ...[...udharAll].sort((a, b) => a.createdAt - b.createdAt).map((u) => [
+      new Date(u.createdAt).toLocaleDateString('en-IN'), u.name, u.phone, u.amount / 100, (u.paidAmount ?? 0) / 100,
+      udharOutstanding(u) / 100, u.voided === 1 ? 'VOID' : u.settled ? 'PAID' : 'DUE', u.lastRemindedAt ? new Date(u.lastRemindedAt).toLocaleString('en-IN') : '',
+    ]),
+  ]);
+  const exportReturns = () => downloadCsv(`returns-${from}-to-${to}.csv`, [
+    ['Day', 'Time', 'Order token', 'Bill ID', 'Items', 'Refund (₹)', 'Method', 'Restocked', 'Reason', 'Cashier'],
+    ...[...rangeReturns].sort((a, b) => a.createdAt - b.createdAt).map((r) => [
+      r.day, new Date(r.createdAt).toLocaleTimeString('en-IN'), r.token, r.billId,
+      r.lines.map((l) => `${l.name} ${qtyText(l)}`).join('; '), r.refundAmount / 100, r.method.toUpperCase(),
+      r.restocked ? 'YES' : '', r.reason, r.cashier ?? '',
+    ]),
   ]);
 
   const doRecordPayment = async (id: string) => {
@@ -97,8 +133,9 @@ export default function DashboardApp() {
     if (!u) return;
     const amt = Math.round(parseFloat(payAmt || String(udharOutstanding(u) / 100)) * 100);
     if (!(amt > 0)) return;
-    await recordUdharPayment(id, amt, payNote || undefined);
+    const left = await recordUdharPayment(id, amt, payNote || undefined, { mode: payMode, actor });
     setPayFor(null); setPayAmt(''); setPayNote('');
+    setToast(`Payment saved · ${u.name} · ${left > 0 ? `${money(left)} still due` : 'fully settled'}`);
   };
 
   const shownBill = bills.find((b) => b.id === selBill) ?? null;
@@ -127,9 +164,11 @@ export default function DashboardApp() {
           </div>
         </div>
 
+        {toast && <div role="status" aria-live="polite" className="rounded-lg bg-brand-50 px-4 py-3 font-bold text-brand-700 ring-1 ring-brand-100">{toast}</div>}
+
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {[
-            { l: 'Total sales', v: money(report.sales), s: `${report.billCount} bills · ${report.itemCount} items` },
+            { l: 'Total sales', v: money(report.sales), s: `${report.billCount} bills · ${report.itemCount} items${report.discountTotal ? ` · discounts ${money(report.discountTotal)}` : ''}` },
             { l: 'Average bill', v: money(report.avgBill), s: 'per bill in range' },
             { l: 'Udhar due', v: money(owed), s: `${outstandingRecs.length} customers owe` },
             { l: 'Tax collected', v: money(report.taxCollected), s: settings.gstin ? `GSTIN ${settings.gstin}` : 'No GSTIN — exempt' },
@@ -166,16 +205,49 @@ export default function DashboardApp() {
                 </li>
               ))}
             </ul>
-                    {shownBill && <div className="mt-3"><BillDetail bill={shownBill} settings={settings} onPrint={printBill} canVoid={isOwner} onVoid={(b, reason) => void voidBill(b.id, reason)} /></div>}
+            {shownBill && <div className="mt-3"><BillDetail bill={shownBill} settings={settings} onPrint={printBill} canVoid={isOwner} onVoid={(b, reason) => void voidBill(b.id, reason, actor)} actor={actor} /></div>}
           </Card>
         </div>
 
+        <ShiftCard settings={settings} actor={actor} />
+
+        <Card>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-extrabold">Returns &amp; refunds · {money(refundTotal)}</h2>
+              <p className="text-sm font-medium text-slate-500">{rangeReturns.length} return{rangeReturns.length === 1 ? '' : 's'} in this range · process new returns from a bill in Recent activity</p>
+            </div>
+            <Button variant="secondary" onClick={exportReturns} disabled={!rangeReturns.length}><Download size={17} /> Returns CSV</Button>
+          </div>
+          {rangeReturns.length === 0 ? (
+            <p className="text-sm text-slate-500">No returns in this range. Open a bill above and choose <span className="font-semibold">Return / refund</span> to record one.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {rangeReturns.slice(0, 25).map((r) => (
+                <li key={r.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
+                  <span className="min-w-0 flex-1">
+                    <span className="font-bold text-slate-800">Order #{r.token} · {r.method.toUpperCase()}{r.restocked ? ' · restocked' : ''}</span>
+                    <span className="block text-xs font-medium text-slate-500">{new Date(r.createdAt).toLocaleString('en-IN')} · {r.reason}{r.cashier ? ` · ${r.cashier}` : ''}</span>
+                    <span className="block text-xs font-medium text-slate-600">{r.lines.map((l) => `${l.name} ${qtyText(l)}`).join(', ')}</span>
+                  </span>
+                  <span className="font-bold tabular-nums text-rose-700">−{money(r.refundAmount)}</span>
+                  {bills.some((b) => b.id === r.billId) && (
+                    <Button variant="ghost" className="min-h-[36px] px-2 text-xs" onClick={() => setSelBill(r.billId)}>Open bill</Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+
         <Card>
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h2 className="text-lg font-extrabold">End-of-day report</h2>
+            <div>
+              <h2 className="text-lg font-extrabold">End-of-day report</h2>
+              <p className="text-sm font-medium text-slate-500">Share the sales summary for this range by email or WhatsApp. Set recipients in Settings → End-of-day report.</p>
+            </div>
             {sharedVia && <span className={`text-xs font-semibold ${sharedVia === 'email' ? 'text-blue-700' : 'text-green-700'}`}>Shared via {sharedVia === 'email' ? 'email' : 'WhatsApp'}</span>}
           </div>
-          <p className="text-sm text-slate-500 mb-3">Share the sales summary for this range by email or WhatsApp. Set recipients in Settings - End-of-day report.</p>
           <div className="grid grid-cols-2 gap-2">
             {settings.reportEmail ? (
               <Button onClick={() => shareToday('email')}><Mail size={17} aria-hidden="true" /> Email report</Button>
@@ -190,10 +262,11 @@ export default function DashboardApp() {
           </div>
           {settings.lastReportShared && <p className="mt-2 text-xs font-medium text-slate-500">Last shared: {settings.lastReportShared}</p>}
         </Card>
+
         <Card>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-extrabold">Udhar outstanding · {money(owed)}</h2>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button variant="secondary" onClick={exportBills}><Download size={17} /> Bills CSV</Button>
               <Button variant="secondary" onClick={exportUdhar}><Download size={17} /> Udhar CSV</Button>
             </div>
@@ -203,22 +276,47 @@ export default function DashboardApp() {
             {outstandingRecs.map((u) => {
               const due = udharOutstanding(u);
               const paid = u.paidAmount ?? 0;
+              const msg = udharReminderMessage(u, settings.shopName, settings.upiId);
+              const links = reminderLinks(u.phone, msg);
               return (
                 <li key={u.id} className="py-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="min-w-0 flex-1">
                       <span className="font-bold">{u.name}</span>
-                      <span className="block text-sm font-medium text-slate-500">{u.phone || 'no phone'} · {new Date(u.createdAt).toLocaleDateString('en-IN')} · paid {money(paid)} of {money(u.amount)}</span>
+                      <span className="block text-sm font-medium text-slate-500">
+                        {u.phone || 'no phone'} · {new Date(u.createdAt).toLocaleDateString('en-IN')} · paid {money(paid)} of {money(u.amount)}
+                        {u.lastRemindedAt ? ` · reminded ${new Date(u.lastRemindedAt).toLocaleDateString('en-IN')}` : ''}
+                      </span>
                     </span>
                     <Badge tone="amber">Due {money(due)}</Badge>
-                    <Button variant="secondary" onClick={() => { setPayFor(payFor === u.id ? null : u.id); setPayAmt(String(due / 100)); }}>Record payment</Button>
+                    <Button variant="secondary" onClick={() => { setPayFor(payFor === u.id ? null : u.id); setPayAmt(String(due / 100)); setPayMode('cash'); }}>Record payment</Button>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    {links ? (
+                      <>
+                        <a href={links.whatsapp} target="_blank" rel="noreferrer" onClick={() => void logUdharReminder(u.id, 'whatsapp', actor)}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-50 px-3 text-sm font-bold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100">
+                          <MessageCircle size={16} aria-hidden="true" /> WhatsApp reminder
+                        </a>
+                        <a href={links.sms} onClick={() => void logUdharReminder(u.id, 'sms', actor)}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-white px-3 text-sm font-bold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50">
+                          <Phone size={16} aria-hidden="true" /> SMS reminder
+                        </a>
+                      </>
+                    ) : <span className="text-xs font-medium text-slate-500">Add a phone number on the bill to send WhatsApp / SMS reminders.</span>}
                   </div>
                   {payFor === u.id && (
                     <div className="mt-2 flex flex-wrap items-end gap-2 rounded-lg bg-slate-50 p-3 ring-1 ring-slate-200">
                       <label className="text-sm font-bold text-slate-600">Amount ₹<Input type="number" inputMode="decimal" min={0} step="0.5" value={payAmt} onChange={(e) => setPayAmt(e.target.value)} className="mt-1 w-36" aria-label="Payment amount" /></label>
+                      <div role="group" aria-label="Payment mode" className="flex gap-1">
+                        {(['cash', 'upi'] as const).map((m) => (
+                          <button key={m} type="button" onClick={() => setPayMode(m)} aria-pressed={payMode === m}
+                            className={`min-h-[44px] rounded-lg px-3 text-sm font-bold ring-1 ring-slate-300 ${payMode === m ? 'bg-ink text-white' : 'bg-white text-slate-600'}`}>{m.toUpperCase()}</button>
+                        ))}
+                      </div>
                       <label className="text-sm font-bold text-slate-600">Note (optional)<Input value={payNote} onChange={(e) => setPayNote(e.target.value)} placeholder="e.g. cash" className="mt-1 w-44" aria-label="Payment note" /></label>
                       <Button onClick={() => void doRecordPayment(u.id)}>Save payment</Button>
-                      <Button variant="secondary" onClick={() => void recordUdharPayment(u.id, due).then(() => setPayFor(null))}>Mark fully paid</Button>
+                      <Button variant="secondary" onClick={() => void recordUdharPayment(u.id, due, undefined, { mode: payMode, actor }).then((left) => { setPayFor(null); setToast(left <= 0 ? `${u.name} fully settled` : `Payment saved · ${money(left)} still due`); })}>Mark fully paid</Button>
                     </div>
                   )}
                 </li>
@@ -229,7 +327,9 @@ export default function DashboardApp() {
             <p className="mt-2 text-sm font-medium text-slate-500">Settled records: {udharAll.filter((u) => u.settled).length} (see Udhar CSV for the full ledger)</p>
           )}
         </Card>
-        <p className="pb-4 text-center text-xs font-medium text-slate-400">Totals come from saved bills; top products are pre round-off.</p>
+
+        <AuditCard />
+        <p className="pb-4 text-center text-xs font-medium text-slate-400">Totals come from saved bills; top products are pre round-off. All data is stored locally on this device and backed up when Postgres sync is configured.</p>
       </div>
       <BillPrint bill={printBillState} settings={settings} />
     </main>

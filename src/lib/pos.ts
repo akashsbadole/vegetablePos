@@ -2,7 +2,8 @@ import Dexie, { type Table } from 'dexie';
 import { CATALOG } from './catalog';
 
 export type Unit = 'kg' | 'bunch' | 'pc';
-export type CategoryId = 'leafy' | 'staples' | 'roots' | 'seasonal' | 'herbs';
+export type CategoryId = string;
+export interface Category { id: string; name: string; dot: string; badge?: string; }
 export type PaymentMode = 'cash' | 'upi' | 'udhar';
 export type PayMode = PaymentMode | 'split';
 export type Rounding = 'none' | 'rupee' | 'half';
@@ -14,7 +15,9 @@ export interface Product {
   id: string; sku: string; name: string; emoji: string; category: CategoryId; unit: Unit; rate: number; sort: number;
   updatedAt: number; dirty: 0 | 1; description?: string; stockQty?: number | null; active?: 0 | 1;
   variantLabel?: string; packQty?: number; hsn?: string; gstRate?: number; aliases?: string[]; barcode?: string;
+  variants?: ProductVariant[];
 }
+export interface ProductVariant { label: string; rateDeltaPaise: number; packQty?: number; active: 0 | 1 }
 export interface Line { pid: string; name: string; emoji: string; unit: Unit; rate: number; qty: number; variantLabel?: string; hsn?: string; gstRate?: number; category?: CategoryId }
 export interface PaymentPart { mode: PaymentMode; amount: number; tendered?: number | null; ref?: string }
 export interface Bill {
@@ -75,13 +78,46 @@ export const DEFAULT_SETTINGS: Settings = {
   openCashDrawer: false, scaleBaud: 9600, voiceMode: 'tap',
 };
 
-export const CATEGORIES: Record<CategoryId, { label: string; badge: string; tile: string; dot: string }> = {
+export const DEFAULT_CATEGORIES: Record<string, { label: string; badge: string; tile: string; dot: string }> = {
   leafy: { label: 'Leafy Greens', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#059669' },
   staples: { label: 'Daily Staples', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#d97706' },
   roots: { label: 'Roots & Tubers', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#ea580c' },
   seasonal: { label: 'Seasonal', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#e11d48' },
   herbs: { label: 'Herbs & Spices', badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', tile: '', dot: '#0d9488' },
 };
+
+export const categoryDot = (id: string): string => {
+  const d = DEFAULT_CATEGORIES[id]?.dot;
+  if (d) return d;
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = ((h << 5) - h + id.charCodeAt(i)) | 0;
+  const hue = Math.abs(h) % 360;
+  return `hsl(${hue}, 70%, 50%)`;
+};
+
+export const categoryStyle = (id: string): { label: string; badge: string; dot: string } => {
+  const d = DEFAULT_CATEGORIES[id];
+  if (d) return { label: d.label, badge: d.badge, dot: d.dot };
+  return { label: id, badge: 'bg-surface-container-lowest text-on-surface-variant ring-1 ring-outline-variant', dot: categoryDot(id) };
+};
+
+export const CATEGORIES = DEFAULT_CATEGORIES;
+
+/** All known categories (defaults + user-created), sorted by name. */
+export async function getCategories(): Promise<Category[]> {
+  const rows = await db.categories.toArray();
+  return rows.slice().sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Create or update a category. */
+export async function upsertCategory(cat: Category): Promise<void> {
+  await db.categories.put({ id: cat.id, name: cat.name.trim(), dot: cat.dot, badge: cat.badge });
+}
+
+/** Delete a category (products using it keep the id as a free category). */
+export async function deleteCategory(id: string): Promise<void> {
+  await db.categories.delete(id);
+}
 
 /** Marathi counter labels (design), used only when voice language is Marathi. English name stays the accessible name. */
 export const MR_LABELS: Record<string, string> = {
@@ -99,7 +135,7 @@ type PosDB = Dexie & {
   held: Table<Held, string>; settings: Table<{ key: string; value: Settings }, string>;
   returns: Table<ReturnRecord, string>; shifts: Table<ShiftClose, string>;
   stockAdjustments: Table<StockAdjustment, string>; audit: Table<AuditEntry, string>;
-  paymentIntents: Table<PaymentIntent, string>;
+  paymentIntents: Table<PaymentIntent, string>; categories: Table<Category, string>;
 };
 export const db = new Dexie('veg-pos') as PosDB;
 db.version(1).stores({ products: 'id,category,dirty', bills: 'id,day,synced', udhar: 'id,settled,synced', held: 'id,createdAt', settings: 'key' });
@@ -117,6 +153,20 @@ db.version(4).stores({
   udharPayments: 'id,udharId,createdAt', held: 'id,createdAt', settings: 'key',
   returns: 'id,billId,day,createdAt', shifts: 'id,day,closedAt',
   stockAdjustments: 'id,pid,createdAt', audit: 'id,ts,action,entityId', paymentIntents: 'id,billId,createdAt',
+});
+db.version(5).stores({
+  products: 'id,category,dirty,&sku', bills: 'id,day,synced', udhar: 'id,settled,synced',
+  udharPayments: 'id,udharId,createdAt', held: 'id,createdAt', settings: 'key',
+  returns: 'id,billId,day,createdAt', shifts: 'id,day,closedAt',
+  stockAdjustments: 'id,pid,createdAt', audit: 'id,ts,action,entityId', paymentIntents: 'id,billId,createdAt',
+  categories: 'id,name',
+}).upgrade(async (tx) => {
+  const existing = await tx.table<Category>('categories').toArray();
+  if (existing.length) return;
+  const now = Date.now();
+  await tx.table<Category>('categories').bulkAdd(Object.entries(DEFAULT_CATEGORIES).map(([id, c]) => ({
+    id, name: c.label, dot: c.dot, badge: c.badge,
+  })));
 });
 
 const slug = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');

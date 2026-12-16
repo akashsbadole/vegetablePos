@@ -39,8 +39,17 @@ if (!g.vposAuthWarned && process.env.NODE_ENV === 'production') {
   }
 }
 
-const STAFF_ALLOWED = ['/', '/dashboard'];
+const STAFF_ALLOWED = ['/', '/dashboard', '/queue'];
 const trustProxy = (): boolean => process.env.TRUST_PROXY === 'true';
+
+/** API routes staff may call. Owners may call every API route. */
+function staffApiAllowed(method: string, path: string): boolean {
+  if (path === '/api/sync' && method === 'POST') return true;
+  if (path === '/api/print' && method === 'POST') return true;
+  if (path === '/api/upi' && (method === 'GET' || method === 'POST')) return true;
+  if (path === '/api/reports/daily' && method === 'GET') return true;
+  return false;
+}
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   // Self-hosted shop server (often a LAN IP/hostname, no AUTH_URL): Auth.js must
@@ -75,13 +84,13 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     },
     authorized({ auth: session, request }) {
       const path = request.nextUrl.pathname;
-      if (path.startsWith('/api/auth') || path === '/login' || path === '/api/health') return true;
+      if (path.startsWith('/api/auth') || path === '/login' || path === '/api/health' || path === '/api/upi/webhook') return true;
       // API consumers get JSON, never page redirects: following a redirect turns
       // a sync POST into a page load and the client cannot tell auth failure from success.
       if (path.startsWith('/api/')) {
         if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         const role = (session.user as { role?: Role }).role ?? 'staff';
-        if (role === 'staff' && !(request.method === 'POST' && path === '/api/sync')) {
+        if (role === 'staff' && !staffApiAllowed(request.method, path)) {
           return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
         }
         return true;

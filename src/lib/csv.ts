@@ -1,4 +1,4 @@
-import { CATEGORIES, slugify, type CategoryId, type Product, type Unit } from './pos';
+import { DEFAULT_CATEGORIES, slugify, type Category, type CategoryId, type Product, type Unit } from './pos';
 
 export interface ParsedCsv { headers: string[]; rows: { line: number; cells: string[] }[] }
 
@@ -30,13 +30,13 @@ export function parseCsv(text: string): ParsedCsv {
 }
 
 const REQUIRED = ['name', 'sku', 'category', 'unit', 'price'];
-const OPTIONAL = ['description', 'stock', 'emoji', 'aliases', 'hsn', 'gstRate'];
+const OPTIONAL = ['description', 'stock', 'emoji', 'aliases', 'hsn', 'gstRate', 'barcode'];
 const KNOWN = [...REQUIRED, ...OPTIONAL];
 export const MAX_IMPORT_ROWS = 5000;
 
 export interface ProductImportData {
   name: string; sku: string; category: CategoryId; unit: Unit; rate: number;
-  description?: string; stockQty?: number | null; emoji?: string; aliases?: string[]; hsn?: string; gstRate?: number;
+  description?: string; stockQty?: number | null; emoji?: string; aliases?: string[]; hsn?: string; gstRate?: number; barcode?: string;
 }
 export interface ImportPlanRow {
   line: number; sku: string; action: 'create' | 'update' | 'error';
@@ -44,13 +44,19 @@ export interface ImportPlanRow {
 }
 export interface ImportPlan { plans: ImportPlanRow[]; fileErrors: string[]; warnings: string[] }
 
-const categoryOf = (raw: string): CategoryId | null => {
+const categoryOf = (raw: string, extra: Category[] = []): CategoryId | null => {
   const v = raw.trim().toLowerCase();
-  for (const [id, c] of Object.entries(CATEGORIES)) if (v === id || v === c.label.toLowerCase()) return id as CategoryId;
+  if (!v) return null;
+  for (const [id, c] of Object.entries(DEFAULT_CATEGORIES)) {
+    if (v === id || v === c.label.toLowerCase() || v === slugify(c.label)) return id as CategoryId;
+  }
+  for (const c of extra) {
+    if (v === c.id || v === c.name.toLowerCase() || v === slugify(c.name)) return c.id;
+  }
   return null;
 };
 
-export function planProductImport(parsed: ParsedCsv, existing: Product[]): ImportPlan {
+export function planProductImport(parsed: ParsedCsv, existing: Product[], categories: Category[] = []): ImportPlan {
   const fileErrors: string[] = [], warnings: string[] = [];
   const missing = REQUIRED.filter((h) => !parsed.headers.includes(h));
   if (missing.length) fileErrors.push(`Missing required column(s): ${missing.join(', ')}`);
@@ -61,7 +67,9 @@ export function planProductImport(parsed: ParsedCsv, existing: Product[]): Impor
 
   const idx = (h: string): number => parsed.headers.indexOf(h);
   const bySku = new Map(existing.map((p) => [p.sku, p]));
+  const byBarcode = new Map(existing.filter((p) => (p.barcode ?? '').trim()).map((p) => [(p.barcode ?? '').trim().toLowerCase(), p]));
   const seen = new Set<string>();
+  const seenBarcodes = new Set<string>();
   const plans: ImportPlanRow[] = parsed.rows.map(({ line, cells }) => {
     const get = (h: string): string => (idx(h) >= 0 ? (cells[idx(h)] ?? '').trim() : '');
     const errors: string[] = [], rowWarnings: string[] = [];
@@ -71,8 +79,11 @@ export function planProductImport(parsed: ParsedCsv, existing: Product[]): Impor
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{1,31}$/.test(skuRaw)) errors.push('sku must be 2–32 letters/digits/-/_');
     else if (seen.has(sku)) errors.push(`duplicate sku in file: ${sku}`);
     seen.add(sku);
-    const category = categoryOf(get('category'));
-    if (!category) errors.push(`category "${get('category')}" is not one of: ${Object.values(CATEGORIES).map((c) => c.label).join(', ')}`);
+    const category = categoryOf(get('category'), categories);
+    if (!category) {
+      const allowed = [...Object.values(DEFAULT_CATEGORIES).map((c) => c.label), ...categories.map((c) => c.name)];
+      errors.push(`category "${get('category')}" is not one of: ${allowed.join(', ')}`);
+    }
     const unitRaw = get('unit').toLowerCase();
     const unit: Unit | null = unitRaw === 'kg' || unitRaw === 'bunch' || unitRaw === 'pc' ? unitRaw : null;
     if (!unit) errors.push('unit must be kg, bunch or pc');
@@ -92,6 +103,20 @@ export function planProductImport(parsed: ParsedCsv, existing: Product[]): Impor
       else gstRate = g;
     }
     if (get('description').length > 200) errors.push('description longer than 200 chars');
+    let barcode: string | undefined;
+    const barcodeRaw = get('barcode');
+    if (barcodeRaw !== '') {
+      if (barcodeRaw.length > 64) errors.push('barcode longer than 64 chars');
+      else if (!/^[A-Za-z0-9._-]+$/.test(barcodeRaw)) errors.push('barcode may only contain letters, digits, ., _ or -');
+      else {
+        const key = barcodeRaw.toLowerCase();
+        const owner = byBarcode.get(key);
+        if (seenBarcodes.has(key)) errors.push(`duplicate barcode in file: ${barcodeRaw}`);
+        else if (owner && owner.sku !== sku) errors.push(`barcode ${barcodeRaw} already used by ${owner.name} (${owner.sku})`);
+        else seenBarcodes.add(key);
+        barcode = barcodeRaw;
+      }
+    }
     const existingRow = bySku.get(sku);
     if (existingRow && existingRow.name.toLowerCase() === name.toLowerCase() && rowWarnings.length === 0) { /* same product, fine */ }
     if (!existingRow && existing.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
@@ -106,6 +131,7 @@ export function planProductImport(parsed: ParsedCsv, existing: Product[]): Impor
       ...(get('aliases') ? { aliases: get('aliases').split(';').map((a) => a.trim()).filter(Boolean) } : {}),
       ...(get('hsn') ? { hsn: get('hsn') } : {}),
       ...(gstRate !== undefined ? { gstRate } : {}),
+      ...(barcode !== undefined ? { barcode } : {}),
     };
     return { line, sku, action: existingRow ? 'update' as const : 'create' as const, existingId: existingRow?.id, data, errors, warnings: rowWarnings };
   });
@@ -123,11 +149,12 @@ export function importCreateProduct(data: ProductImportData, existing: Product[]
     id, sku: data.sku, name: data.name, emoji: data.emoji ?? '🥬', category: data.category, unit: data.unit,
     rate: data.rate, sort, updatedAt: now, dirty: 1, active: 1, stockQty: data.stockQty ?? null,
     description: data.description, aliases: data.aliases ?? [], hsn: data.hsn, gstRate: data.gstRate ?? 0,
+    barcode: data.barcode,
   };
 }
 
 export const PRODUCT_TEMPLATE_CSV = [
-  'name,sku,category,unit,price,description,stock,emoji,aliases,hsn,gstRate',
-  'Example Onion,EXAMPLE-ONION,Daily Staples,kg,30,Fresh sample row - delete me,50,🧅,pyaz;kanda,0701,0',
-  'Example Spinach Bunch,EXAMPLE-SPINACH,Leafy Greens,bunch,20,Sample row - delete me,,🍃,palak,,0',
+  'name,sku,category,unit,price,description,stock,emoji,aliases,hsn,gstRate,barcode',
+  'Example Onion,EXAMPLE-ONION,Daily Staples,kg,30,Fresh sample row - delete me,50,🧅,pyaz;kanda,0701,0,8901234567890',
+  'Example Spinach Bunch,EXAMPLE-SPINACH,Leafy Greens,bunch,20,Sample row - delete me,,🍃,palak,,0,',
 ].join('\n') + '\n';

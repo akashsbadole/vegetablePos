@@ -5,13 +5,16 @@ import { useSession } from 'next-auth/react';
 import Link from 'next/link';
 import { BarChart3, Pencil, Plus, RefreshCw, Search, Wifi, WifiOff } from 'lucide-react';
 import {
-  CATEGORIES, DEFAULT_SETTINGS, MR_LABELS, type Bill, type CategoryId, type Held, type PayMode, type Product, type Settings,
-  billTax, db, lineTotal, qtyText, roundTotal, seedProducts, sumLines, today, uid, money,
+  DEFAULT_SETTINGS, MAX_HELD, MR_LABELS, type Bill, type CategoryId, type CheckoutExtra, type Held, type PayMode, type Product, type Settings,
+  billChange, billTax, db, discountFromInput, findByCode, lineTotal, qtyText, roundTotal, seedProducts, sumLines, today, uid, money, validatePayments,
+  getCategories, categoryStyle,
 } from '@/lib/pos';
 import { parseVoice, say, speak } from '@/lib/voice';
 import { lineFromProduct, usePosStore } from '@/lib/store';
 import VoiceBar from './VoiceBar';
 import { syncNow, type SyncResult } from '@/lib/sync';
+import { printBillNetwork } from '@/lib/print';
+import { recordLocalIntent } from '@/lib/upi';
 import ItemGrid from './ItemGrid';
 import CartPanel from './CartPanel';
 import BillPrint from './BillPrint';
@@ -35,6 +38,12 @@ export default function PosApp() {
   const setEditMode = usePosStore((s) => s.setEditMode);
   const setDrawer = usePosStore((s) => s.setDrawerOpen);
   const setToast = usePosStore((s) => s.setToast);
+  const customerName = usePosStore((s) => s.customerName);
+  const customerPhone = usePosStore((s) => s.customerPhone);
+  const discountKind = usePosStore((s) => s.discountKind);
+  const discountRaw = usePosStore((s) => s.discountRaw);
+  const setCustomerName = usePosStore((s) => s.setCustomerName);
+  const setCustomerPhone = usePosStore((s) => s.setCustomerPhone);
   const [online, setOnline] = useState(true);
   const [sync, setSync] = useState<SyncResult | 'syncing'>('ok');
   const [checkoutBusy, setCheckoutBusy] = useState(false);
@@ -43,19 +52,40 @@ export default function PosApp() {
   const checkoutBusyRef = useRef(false);
 
   const products = useLiveQuery(() => db.products.orderBy('id').toArray(), []);
+  const allCategories = useLiveQuery(() => getCategories(), []) ?? [];
   const settingsRow = useLiveQuery(() => db.settings.get('app'), []);
   const held = useLiveQuery(() => db.held.orderBy('createdAt').toArray(), []) ?? [];
   const bills = useLiveQuery(() => db.bills.where('day').equals(day).toArray(), [day]) ?? [];
-  const pending = useLiveQuery(async () =>
-    (await db.bills.where('synced').equals(0).count()) + (await db.udhar.where('synced').equals(0).count()) + (await db.products.where('dirty').equals(1).count()), []) ?? 0;
+  const pending = useLiveQuery(async () => {
+    const [billsN, udharN, prodN, upN, retN, shiftN, adjN, auditN, intentsN] = await Promise.all([
+      db.bills.where('synced').equals(0).count(), db.udhar.where('synced').equals(0).count(),
+      db.products.where('dirty').equals(1).count(),
+      db.udharPayments.filter((x) => !x.synced).count(), db.returns.filter((x) => !x.synced).count(),
+      db.shifts.filter((x) => !x.synced).count(), db.stockAdjustments.filter((x) => !x.synced).count(),
+      db.audit.filter((x) => !x.synced).count(), db.paymentIntents.filter((x) => !x.synced).count(),
+    ]);
+    return billsN + udharN + prodN + upN + retN + shiftN + adjN + auditN + intentsN;
+  }, []) ?? 0;
   const activeProducts = useMemo(() => (products ?? []).filter((p) => p.active !== 0), [products]);
   const settings: Settings = { ...DEFAULT_SETTINGS, ...(settingsRow?.value ?? {}) };
-  const nextToken = Math.max(100, ...bills.map((b) => b.token)) + 1;
+  const sharedForDay = settings.sharedTokenDay === day ? (settings.sharedToken ?? 0) : 0;
+  const nextToken = Math.max(100, sharedForDay, ...bills.map((b) => b.token)) + 1;
 
   const printBill = useCallback((b: Bill) => {
     setLastBill(b);
-    requestAnimationFrame(() => setTimeout(() => window.print(), 60));
-  }, []);
+    const openDrawer = !!settings.openCashDrawer && (b.mode === 'cash' || (b.payments ?? []).some((p) => p.mode === 'cash'));
+    const browserPrint = () => requestAnimationFrame(() => setTimeout(() => window.print(), 60));
+    if (settings.printerMode === 'network' && settings.printerHost?.trim()) {
+      void printBillNetwork(b, settings, openDrawer).then((r) => {
+        if (!r.ok) {
+          setToast(`${r.error ?? 'Network printer failed'} — falling back to browser print`);
+          browserPrint();
+        }
+      });
+      return;
+    }
+    browserPrint();
+  }, [settings, setToast]);
 
   const runSync = useCallback(async () => {
     if (busy.current || !navigator.onLine) return;
@@ -75,6 +105,28 @@ export default function PosApp() {
     return () => window.removeEventListener('keydown', onKey);
   }, [setDrawer]);
   useEffect(() => { const t = setInterval(() => setDay(today()), 30000); return () => clearInterval(t); }, []);
+  // Keyboard-wedge barcode / SKU scanner: rapid characters + Enter outside form fields.
+  useEffect(() => {
+    let buf = '', last = 0;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      const now = Date.now();
+      if (now - last > 600) buf = '';
+      last = now;
+      if (e.key === 'Enter' && buf.length >= 3) {
+        e.preventDefault();
+        const code = buf; buf = '';
+        const p = findByCode(activeProducts, code);
+        if (p) { addProduct(p, 1000, { openDrawerForKg: false }); setToast(`Scanned ${p.emoji} ${p.name}`); }
+        else setToast(`No product matches barcode/SKU ${code}`);
+        return;
+      }
+      if (e.key.length === 1 && /[A-Za-z0-9._-]/.test(e.key)) { if (buf.length < 64) buf += e.key; } else if (e.key.length === 1) buf = '';
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeProducts, addProduct, setToast]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 3500); return () => clearTimeout(t); }, [toast, setToast]);
   useEffect(() => {
     setOnline(navigator.onLine);
@@ -92,7 +144,7 @@ export default function PosApp() {
   const list = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return activeProducts
-      .filter((p) => (cat === 'all' || p.category === cat) && (!needle || p.name.toLowerCase().includes(needle) || p.sku.toLowerCase().includes(needle) || (p.description ?? '').toLowerCase().includes(needle) || (p.variantLabel ?? '').toLowerCase().includes(needle) || (p.aliases ?? []).some((a) => a.toLowerCase().includes(needle))))
+      .filter((p) => (cat === 'all' || p.category === cat) && (!needle || p.name.toLowerCase().includes(needle) || p.sku.toLowerCase().includes(needle) || (p.barcode ?? '').toLowerCase().includes(needle) || (p.description ?? '').toLowerCase().includes(needle) || (p.variantLabel ?? '').toLowerCase().includes(needle) || (p.aliases ?? []).some((a) => a.toLowerCase().includes(needle))))
       .sort((a, b) => a.sort - b.sort);
   }, [activeProducts, cat, q]);
   const recentProducts = useMemo(() => recents.map((id) => activeProducts.find((p) => p.id === id)).filter((p): p is Product => !!p), [recents, activeProducts]);
@@ -116,20 +168,23 @@ export default function PosApp() {
 
   const hold = async () => {
     if (!lines.length) { setToast('Nothing to hold — cart is empty'); return; }
-    if (held.length >= 2) { setToast('Hold is full (2 held orders) — resume one first'); return; }
-    await db.held.add({ id: uid(), createdAt: Date.now(), lines });
+    if (held.length >= MAX_HELD) { setToast(`Hold is full (${MAX_HELD} held orders) — resume one first`); return; }
+    const name = customerName.trim() || undefined, phone = customerPhone.trim() || undefined;
+    await db.held.add({ id: uid(), createdAt: Date.now(), lines, name, phone });
     clear();
-    setToast(`Order held · ${held.length + 1} held`);
+    setToast(`Order held · ${held.length + 1}/${MAX_HELD} held${name ? ` · ${name}` : ''}`);
   };
   const resume = async (h: Held) => {
+    const curName = customerName.trim() || undefined, curPhone = customerPhone.trim() || undefined;
     await db.transaction('rw', db.held, async () => {
       await db.held.delete(h.id);
-      if (lines.length) await db.held.add({ id: uid(), createdAt: Date.now(), lines });
+      if (lines.length) await db.held.add({ id: uid(), createdAt: Date.now(), lines, name: curName, phone: curPhone });
     });
     setLines(h.lines); setSelected(null);
+    setCustomerName(h.name ?? ''); setCustomerPhone(h.phone ?? '');
   };
 
-  const checkout = async (mode: PayMode, extra: { tendered?: number | null; name?: string; phone?: string }) => {
+  const checkout = async (mode: PayMode, extra: CheckoutExtra) => {
     if (!lines.length || checkoutBusyRef.current) return;
     checkoutBusyRef.current = true; setCheckoutBusy(true);
     try {
@@ -141,35 +196,72 @@ export default function PosApp() {
     }
     if (negative.length && !window.confirm(`Selling more than tracked stock:\n${negative.join('\n')}\n\nContinue anyway?`)) return;
     const subtotal = sumLines(lines);
-    const total = roundTotal(subtotal, settings.rounding);
-    const tax = billTax(lines, settings.interState);
+    const discountInfo = discountFromInput(subtotal, discountKind, discountRaw);
+    const discounted = subtotal - discountInfo.discount;
+    const total = roundTotal(discounted, settings.rounding);
+    const tax = billTax(lines, settings.interState, discountInfo.discount);
+    const payments = mode === 'split' ? (extra.payments ?? []) : [];
+    if (mode === 'split') {
+      const check = validatePayments(payments, total);
+      if (!check.ok) { setToast(check.error); return; }
+    }
+    const udharTotal = mode === 'udhar' ? total : payments.reduce((s, p) => s + (p.mode === 'udhar' ? p.amount : 0), 0);
+    const custName = extra.name?.trim() || extra.name === '' ? (extra.name ?? '').trim() : customerName.trim();
+    const custPhone = extra.phone?.trim() || extra.phone === '' ? (extra.phone ?? '').trim() : customerPhone.trim();
+    if (udharTotal > 0 && !custName) { setToast('Customer name is required for udhar'); return; }
+    const actor = session?.user?.email ?? session?.user?.name ?? 'local';
     const d = today();
     let token = 0; let savedBill: Bill | null = null;
-    await db.transaction('rw', db.bills, db.udhar, db.products, async () => {
+    await db.transaction('rw', db.bills, db.udhar, db.products, db.audit, db.settings, async () => {
       const existing = await db.bills.where('day').equals(d).toArray();
-      token = Math.max(100, ...existing.map((b) => b.token)) + 1;
+      const srow = await db.settings.get('app');
+      const shared = srow?.value.sharedTokenDay === d ? (srow.value.sharedToken ?? 0) : 0;
+      token = Math.max(100, shared, ...existing.map((b) => b.token)) + 1;
       const id = uid(), now = Date.now();
       for (const l of lines) {
         const p = await db.products.get(l.pid);
         if (p && p.stockQty != null) await db.products.update(l.pid, { stockQty: p.stockQty - l.qty, updatedAt: now, dirty: 1 });
       }
       savedBill = {
-        id, token, day: d, createdAt: now, mode, lines, subtotal, roundOff: total - subtotal, total, tendered: extra.tendered ?? null,
-        customerName: extra.name || null, customerPhone: extra.phone || null, synced: 0,
+        id, token, day: d, createdAt: now, mode, lines, subtotal,
+        discount: discountInfo.discount || undefined,
+        discountKind: discountInfo.discount > 0 ? discountKind : undefined,
+        discountValue: discountInfo.discount > 0 ? discountInfo.value : undefined,
+        roundOff: total - discounted, total,
+        tendered: mode === 'split' ? null : (extra.tendered ?? null),
+        payments: mode === 'split' ? payments : undefined,
+        status: 'preparing',
+        customerName: custName || null, customerPhone: custPhone || null, synced: 0,
         taxTotal: tax.taxTotal, cgst: tax.cgst, sgst: tax.sgst, igst: tax.igst,
         shopName: settings.shopName, gstin: settings.gstin || undefined,
         cashier: session?.user?.email ?? session?.user?.name ?? undefined,
         interState: settings.interState || undefined,
+        voided: 0,
+        counterId: settings.counterId || undefined,
+        counterName: settings.counterName || undefined,
       };
       await db.bills.add(savedBill);
-      if (mode === 'udhar') {
-        await db.udhar.add({ id: uid(), billId: id, name: extra.name || 'Customer', phone: extra.phone || '', amount: total, paidAmount: 0, createdAt: now, settled: 0, settledAt: null, updatedAt: now, synced: 0 });
+      if (mode === 'udhar' || udharTotal > 0) {
+        const amt = mode === 'udhar' ? total : udharTotal;
+        await db.udhar.add({ id: uid(), billId: id, name: custName || 'Customer', phone: custPhone, amount: amt, paidAmount: 0, createdAt: now, settled: 0, settledAt: null, updatedAt: now, synced: 0 });
       }
+      await db.audit.add({
+        id: uid(), ts: now, actor, action: 'sale', entityId: id,
+        detail: `Order #${token} · ${money(total)} · ${mode.toUpperCase()}${discountInfo.discount ? ` · discount ${money(discountInfo.discount)}` : ''}${settings.counterName ? ` · ${settings.counterName}` : ''}`, synced: 0,
+      });
+      await db.settings.put({ key: 'app', value: { ...settings, ...(srow?.value ?? {}), sharedToken: token, sharedTokenDay: d } });
     });
     clear(); setDrawer(false);
-    if (savedBill) setLastBill(savedBill);
+    if (savedBill) {
+      const bill = savedBill as Bill;
+      setLastBill(bill);
+      if (mode === 'upi') await recordLocalIntent({ billId: bill.id, amount: total, ref: extra.upiRef });
+      else if (mode === 'split') {
+        for (const p of payments) if (p.mode === 'upi') await recordLocalIntent({ billId: bill.id, amount: p.amount, ref: p.ref });
+      }
+    }
     setToast(`Order #${token} saved · ${money(total)} · ${mode.toUpperCase()}`);
-    const change = mode === 'cash' && extra.tendered ? extra.tendered - total : 0;
+    const change = savedBill ? billChange(savedBill) : 0;
     talk(say.order(settings.voiceLang, token, total) + (change > 0 ? '. ' + say.ret(settings.voiceLang, change) : ''));
     if (settings.autoPrint && savedBill) printBill(savedBill);
     runSync();
@@ -232,17 +324,18 @@ export default function PosApp() {
       <div className="flex min-h-0 flex-1 gap-3 p-3">
         <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
           <div className="shrink-0 space-y-2">
-            <VoiceBar lang={settings.voiceLang} speakOn={settings.speak} onLang={(l) => saveSettings({ voiceLang: l })} onSpeakToggle={() => saveSettings({ speak: !settings.speak })} onHeard={handleHeard}>
-            <label className="flex min-w-0 flex-1 items-center gap-2 rounded border border-outline-variant bg-surface-container-lowest px-3 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary">
-              <Search size={18} className="shrink-0 text-on-surface-variant" aria-hidden="true" />
-              <input id="pos-search" aria-label="Search vegetable" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search vegetable…  ( / )" className="min-h-[44px] w-full bg-transparent text-[15px] font-medium outline-none placeholder:text-on-surface-variant" />
-              <span className="hidden shrink-0 rounded bg-surface-container px-1.5 py-0.5 font-mono text-[11px] text-on-surface-variant sm:inline" aria-hidden="true">/</span>
-            </label>
+            <VoiceBar lang={settings.voiceLang} speakOn={settings.speak} onLang={(l) => saveSettings({ voiceLang: l })} onSpeakToggle={() => saveSettings({ speak: !settings.speak })} onHeard={handleHeard}
+              voiceMode={settings.voiceMode} onVoiceMode={(m) => saveSettings({ voiceMode: m })}>
+              <label className="flex min-w-0 flex-1 items-center gap-2 rounded border border-outline-variant bg-surface-container-lowest px-3 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary">
+                <Search size={18} className="shrink-0 text-on-surface-variant" aria-hidden="true" />
+                <input id="pos-search" aria-label="Search vegetable" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search vegetable…  ( / )" className="min-h-[44px] w-full min-w-0 bg-transparent text-[15px] font-medium outline-none placeholder:text-on-surface-variant" />
+                <span className="hidden shrink-0 rounded bg-surface-container px-1.5 py-0.5 font-mono text-[11px] text-on-surface-variant sm:inline" aria-hidden="true">/</span>
+              </label>
             </VoiceBar>
             <div className="flex flex-wrap items-center gap-1.5 short:flex-nowrap short:overflow-x-auto short:pb-1" role="group" aria-label="Produce categories">
               <button onClick={() => setCat('all')} aria-pressed={cat === 'all'} className={`min-h-[32px] shrink-0 rounded-full px-3 text-[13px] font-semibold transition ${cat === 'all' ? 'bg-inverse-surface text-inverse-on-surface' : 'border border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:bg-surface-container'}`}>All</button>
-              {(Object.keys(CATEGORIES) as CategoryId[]).map((c) => (
-                <button key={c} onClick={() => setCat(c)} aria-pressed={cat === c} className={`flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition ${CATEGORIES[c].badge} ${cat === c ? 'ring-2 ring-inverse-surface' : ''}`}><span className="h-2 w-2 rounded-full" style={{ background: CATEGORIES[c].dot }} aria-hidden="true" />{cat === c ? '✓ ' : ''}{CATEGORIES[c].label}</button>
+              {allCategories.map((c) => (
+                <button key={c.id} onClick={() => setCat(c.id)} aria-pressed={cat === c.id} className={`flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition ${categoryStyle(c.id).badge} ${cat === c.id ? 'ring-2 ring-inverse-surface' : ''}`}><span className="h-2 w-2 rounded-full" style={{ background: categoryStyle(c.id).dot }} aria-hidden="true" />{cat === c.id ? '✓ ' : ''}{c.name}</button>
               ))}
             </div>
           </div>

@@ -1,4 +1,19 @@
-import { billChange, lineTotal, money, qtyText, type Bill, type Settings } from './pos';
+import type { Bill, Settings } from './pos';
+
+// Pure receipt helpers live here (not imported from pos.ts) so server routes can build
+// ESC/POS bytes without pulling Dexie/IndexedDB code into Node.
+const lineTotal = (l: { rate: number; qty: number }): number => Math.round((l.rate * l.qty) / 1000);
+const money = (p: number): string =>
+  '₹' + (p / 100).toLocaleString('en-IN', { minimumFractionDigits: p % 100 ? 2 : 0, maximumFractionDigits: 2 });
+const qtyText = (l: { unit: 'kg' | 'bunch' | 'pc'; qty: number }): string =>
+  l.unit === 'kg' ? (l.qty < 1000 ? `${l.qty} g` : `${+(l.qty / 1000).toFixed(3)} kg`) : `${+(l.qty / 1000).toFixed(2)} ${l.unit}`;
+const billChange = (b: Pick<Bill, 'mode' | 'total' | 'tendered' | 'payments'>): number => {
+  if (b.mode === 'split') {
+    return (b.payments ?? []).reduce((s, p) => s + (p.mode === 'cash' ? Math.max(0, (p.tendered ?? p.amount) - p.amount) : 0), 0);
+  }
+  if (b.mode === 'cash' && b.tendered !== null && b.tendered !== undefined) return Math.max(0, b.tendered - b.total);
+  return 0;
+};
 
 /**
  * Pure ESC/POS receipt builder. No Node APIs so it can be unit-tested and reused in the browser.
